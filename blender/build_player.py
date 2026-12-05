@@ -37,7 +37,11 @@ X_SHOULDER, X_ELBOW, X_WRIST, X_FINGER = 0.15, 0.40, 0.56, 0.69
 X_LEG = 0.105
 # In player.png the baju koko hem hangs over the sarung rather than tucking in,
 # so the shirt bottom sits below the sarung's top edge.
-Z_SARONG_TOP, Z_SARONG_HEM = 0.78, 0.165
+# The hem sits at mid-calf rather than at the ankle. Measured against the posed
+# mesh, the trailing shin reaches 230 mm outside the cloth at z=0.22, so an
+# ankle-length hem cannot contain the stride; hitching the sarung up to move is
+# also what people actually do.
+Z_SARONG_TOP, Z_SARONG_HEM = 0.78, 0.285
 Z_SHIRT_HEM = 0.60
 
 
@@ -174,6 +178,53 @@ def limb(name, p0, p1, r1, r2, material, weights, segs=16):
     return o
 
 
+def loft(name, rings, material, weights, uv_span=(1.0, 1.0), smooth=True):
+    """Stitch rings of equal vertex count into a closed tube.
+
+    Each ring is a list of (x, y, z), ordered counter-clockwise seen from +Z so
+    the side faces end up pointing outwards. Needed where a lathed cone cannot
+    express the cross-section, i.e. the sarung.
+    """
+    n, nr = len(rings[0]), len(rings)
+    verts = [v for ring in rings for v in ring]
+    us, vs = uv_span
+    faces, uvs = [], []
+    for r in range(nr - 1):
+        a, b = r * n, (r + 1) * n
+        v0, v1 = r / (nr - 1) * vs, (r + 1) / (nr - 1) * vs
+        for i in range(n):
+            j = (i + 1) % n
+            faces.append((a + i, a + j, b + j, b + i))
+            # i+1 rather than the wrapped j, so the seam column gets u=us
+            # instead of snapping back to 0 and mirroring the whole texture.
+            u0, u1 = i / n * us, (i + 1) / n * us
+            uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+    # Flat caps: the waist is hidden under the shirt, and at this scale the hem
+    # reads as a thick edge rather than an opening. Their UVs never show.
+    faces.append(tuple(range(n - 1, -1, -1)))
+    top = (nr - 1) * n
+    faces.append(tuple(range(top, top + n)))
+    uvs += [(0.0, 0.0)] * (2 * n)
+
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    # Must match the name the primitive_*_add operators use, or joining the
+    # parts later leaves the sarung on a second UV layer the shader ignores.
+    layer = me.uv_layers.new(name="UVMap")
+    for loop_i, uv in enumerate(uvs):
+        layer.data[loop_i].uv = uv
+
+    o = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(material)
+    if smooth:
+        for p in o.data.polygons:
+            p.use_smooth = True
+    PARTS.append((o, weights))
+    return o
+
+
 # --- Weight specs ------------------------------------------------------------
 # A string = rigid bind to that bone. A callable = per-vertex weights, used for
 # the two single-island garments that actually have to bend (shirt and sarung).
@@ -197,14 +248,20 @@ def shirt_weights(co):
 
 
 # A sarung is a closed tube, not two trouser legs: it sways with the stride but
-# never splits. Leg influence is therefore capped well below 1.0, otherwise a
-# full-amplitude counter-swing rips the tube apart at the centre line.
-SARONG_LEG_MAX = 0.46
+# never splits. Leg influence is therefore capped below 1.0, otherwise a
+# full-amplitude counter-swing rips the tube apart at the centre line. It still
+# has to be high enough that the leading knee carries the cloth with it instead
+# of passing through a rigid shell. Too high and the hem goes ragged: it lifts
+# sharply over the leading knee and the leg appears to burst out of a notch in
+# the middle of the cloth, which looks worse than the clipping it prevents.
+SARONG_LEG_MAX = 0.40
 
 
 def sarong_weights(co):
     x, z = co[0], co[2]
-    sway = SARONG_LEG_MAX * (1.0 - smoothstep(0.22, 0.64, z))  # 0 at the waist
+    # Reaches further up than the hem: the knee is still inside the cloth at
+    # z=0.44, so the sway has to have started well above that.
+    sway = SARONG_LEG_MAX * (1.0 - smoothstep(0.20, 0.72, z))  # 0 at the waist
     # Smooth left/right blend instead of a hard x>=0 test, which would put a
     # weight discontinuity straight down the front of the cloth.
     fx = clamp01(0.5 + x / 0.34)
@@ -239,7 +296,7 @@ def build_mesh():
     BLACK = mat("Black", (0.012, 0.012, 0.016), 0.55)
     SARONG = mat("Sarong", (0.20, 0.45, 0.13), 0.80, image=plaid)
     EYE_W = mat("EyeWhite", (0.90, 0.90, 0.90), 0.35)
-    EYE_IRIS = mat("EyeIris", (0.10, 0.045, 0.018), 0.30)
+    EYE_IRIS = mat("EyeIris", (0.21, 0.095, 0.035), 0.30)
     MOUTH = mat("Mouth", (0.28, 0.07, 0.06), 0.55)
     BLUE = mat("SandalBlue", (0.025, 0.110, 0.480), 0.50)
     TAN = mat("SandalSole", (0.52, 0.19, 0.045), 0.65)
@@ -299,18 +356,20 @@ def build_mesh():
             "Head",
             scale=(1.0, 0.55, 0.86),
         )
+        # Small enough to leave a ring of sclera showing; at the previous size
+        # the iris filled the eye and both eyes read as flat black discs.
         sphere(
             "EyeIris_" + tag,
-            (ex, -0.136, Z_HEAD + 0.026),
-            0.034,
+            (ex, -0.136, Z_HEAD + 0.024),
+            0.027,
             EYE_IRIS,
             "Head",
             scale=(1.0, 0.42, 1.0),
         )
         sphere(
             "Pupil_" + tag,
-            (ex, -0.149, Z_HEAD + 0.026),
-            0.017,
+            (ex, -0.147, Z_HEAD + 0.024),
+            0.013,
             BLACK,
             "Head",
             scale=(1.0, 0.40, 1.0),
@@ -450,22 +509,45 @@ def build_mesh():
         )
 
     # Sarung --------------------------------------------------------------
-    # player.png wraps a near-straight tube, not an A-line skirt: the hem is
-    # barely wider than the waist. Keep it just clear of a swinging thigh
-    # (x=±0.105, r=0.088) and hem it above the ankle so the sandals read.
-    cone(
-        "Sarong",
-        (0, 0, (Z_SARONG_HEM + Z_SARONG_TOP) / 2.0),
-        0.224,
-        0.208,
-        Z_SARONG_TOP - Z_SARONG_HEM,
-        SARONG,
-        sarong_weights,
-        # Round rather than flattened: Y is the stride axis, so squashing it is
-        # exactly what let a swinging thigh punch through the front of the cloth.
-        scale=(1.0, 1.0, 1.0),
-        verts=32,
-    )
+    # A kain sarung is a sewn tube you step into; the slack from both sides is
+    # then folded to the front centre, overlapped, and the top edge rolled down
+    # over itself, with the hem level at the ankles. So the worn cross-section
+    # is not a circle. It is flattened front and back, rounded over the hips,
+    # carries a vertical overlap ridge down the front, and hangs wider at the
+    # hem than at the rolled waist.
+    segs, nring = 40, 11
+    fold_centre = TAU * 0.75 + 0.26  # front is -Y; the overlap sits off-centre
+    rings = []
+    for ri in range(nring):
+        t = ri / (nring - 1)  # 0 at the hem, 1 at the waist
+        z = Z_SARONG_HEM + t * (Z_SARONG_TOP - Z_SARONG_HEM)
+        # Only a little wider than the torso. The waist still has to clear the
+        # hip joints (x=0.105, r=0.078), so it cannot close much further.
+        half_x = 0.204 - 0.012 * smoothstep(0.35, 1.0, t)
+        half_y = 0.196 - 0.030 * smoothstep(0.30, 1.0, t)
+        # Tuck the bottom ring in so the hem reads as a folded selvedge rather
+        # than a pipe sliced off square, which is what made the flat end cap
+        # catch the light.
+        hem = 1.0 - 0.085 * (1.0 - smoothstep(0.0, 0.05, t))
+        half_x, half_y = half_x * hem, half_y * hem
+        ring = []
+        for si in range(segs):
+            th = TAU * si / segs
+            cs, sn = math.cos(th), math.sin(th)
+            # Superellipse (exponent > 2): flat-ish panels front and back with
+            # the corners rounded over the hips.
+            ex = 2.0 / 3.2
+            px = half_x * math.copysign(abs(cs) ** ex, cs)
+            py = half_y * math.copysign(abs(sn) ** ex, sn)
+            # Soft vertical folds, so the cloth catches light as fabric rather
+            # than as a moulded bucket.
+            k = 1.0 + 0.012 * math.cos(5.0 * th)
+            d = (th - fold_centre + math.pi) % TAU - math.pi
+            fold = 0.022 * (1.0 - 0.45 * t) * math.exp(-((d / 0.52) ** 2))
+            ring.append((px * k, py * k - fold, z))
+        rings.append(ring)
+    # ~8 checks around the hem, kept roughly square against the drop.
+    loft("Sarong", rings, SARONG, sarong_weights, uv_span=(2.0, 0.95))
 
     # Legs + sandals ------------------------------------------------------
     for sx, tag in ((1, "L"), (-1, "R")):
@@ -668,17 +750,23 @@ def pose_run(p):
         "Neck": qx(-0.05),
         "Head": qx(-0.09),
     }
-    # Stride is deliberately short: a sarung is a closed tube, so a full sprint
-    # swing would push the thigh straight through the cloth.
-    thigh_l, thigh_r = -0.46 * s, 0.46 * s
-    flex_l = 0.22 + 1.05 * max(0.0, c)
-    flex_r = 0.22 + 1.05 * max(0.0, -c)
+    # Hip swing is deliberately short, which is also how people actually move
+    # in a sarung. The budget is tight: at 0.30 rad the knee front reaches
+    # y=0.169 and the cloth wall sits at 0.193 once its own sway is counted.
+    # The run reads off the knee flex and the arms instead, both of which are
+    # free of the cloth.
+    thigh_l, thigh_r = -0.30 * s, 0.30 * s
+    # Knee flex is what the cloth actually has to survive: the shin swings about
+    # a knee that is already inside the sarung, so a deep tuck drives it through
+    # the cloth from the inside. The lift reads from the foot instead.
+    flex_l = 0.20 + 0.62 * max(0.0, c)
+    flex_r = 0.20 + 0.62 * max(0.0, -c)
     D["UpperLeg_L"], D["UpperLeg_R"] = qx(thigh_l), qx(thigh_r)
     D["LowerLeg_L"], D["LowerLeg_R"] = qx(thigh_l + flex_l), qx(thigh_r + flex_r)
     D["Foot_L"] = qx(0.45 * max(0.0, -s) - 0.18 * max(0.0, s))
     D["Foot_R"] = qx(0.45 * max(0.0, s) - 0.18 * max(0.0, -s))
     arm_pose(
-        D, 0.85 * s, -0.85 * s, -1.25 - 0.35 * max(0.0, -s), -1.25 - 0.35 * max(0.0, s)
+        D, 1.10 * s, -1.10 * s, -1.30 - 0.40 * max(0.0, -s), -1.30 - 0.40 * max(0.0, s)
     )
     bob = Vector((0, 0, abs(s) * 0.055 - 0.025))
     return D, bob
@@ -918,4 +1006,7 @@ def main():
     print(f"OK verts={len(body.data.vertices)} actions={names} -> {OUT_GLB}")
 
 
-main()
+# Guarded so the diagnostics under blender/.out/ can import the builders
+# without triggering a full export.
+if __name__ == "__main__":
+    main()

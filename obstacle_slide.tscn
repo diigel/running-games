@@ -8,7 +8,7 @@
 [ext_resource type="Script" path="res://jemuran.gd" id="1_jemuran"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_slide"]
-size = Vector3(2.5, 1.0, 1.0)
+size = Vector3(1.7, 1.0, 1.0)
 
 [sub_resource type="CylinderMesh" id="Cyl_bamboo"]
 top_radius = 0.07
@@ -19,7 +19,7 @@ radial_segments = 6
 [sub_resource type="CylinderMesh" id="Cyl_rope"]
 top_radius = 0.025
 bottom_radius = 0.025
-height = 2.9
+height = 2.05
 radial_segments = 5
 
 [sub_resource type="StandardMaterial3D" id="Mat_bamboo"]
@@ -39,12 +39,12 @@ position = Vector3(0, 1.6, 0)
 shape = SubResource("BoxShape3D_slide")
 
 [node name="PostL" type="MeshInstance3D" parent="."]
-position = Vector3(-1.42, 1.1, 0)
+position = Vector3(-0.98, 1.1, 0)
 mesh = SubResource("Cyl_bamboo")
 material_override = SubResource("Mat_bamboo")
 
 [node name="PostR" type="MeshInstance3D" parent="."]
-position = Vector3(1.42, 1.1, 0)
+position = Vector3(0.98, 1.1, 0)
 mesh = SubResource("Cyl_bamboo")
 material_override = SubResource("Mat_bamboo")
 

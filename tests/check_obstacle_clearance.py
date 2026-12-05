@@ -82,60 +82,63 @@ for path in sorted(ROOT.glob("obstacle_*.tscn")):
             f"{path.name}: standing player already clears it; not an obstacle"
         )
 
-# Kampung scenery has no collider. If it visually crosses the track it reads as a
-# fake obstacle and the player brakes for nothing.
 ROAD_EDGE = const(chunk_gd, "ROAD_EDGE")
-
-house_x = re.search(
-    r'var clear_x: float = ROAD_EDGE \+ float\(house\.get_meta\("radius"\)\)'
-    r" \+ randf_range\(([\d.]+),",
-    chunk_gd,
-)
-assert house_x, "houses no longer offset by ROAD_EDGE + their own bounding radius"
-if float(house_x.group(1)) <= 0:
-    failures.append("houses can spawn flush against the track edge")
-
+FENCE_LINE = const(chunk_gd, "FENCE_LINE")
+BUILDING_LINE = const(chunk_gd, "BUILDING_LINE")
+if not ROAD_EDGE < FENCE_LINE < BUILDING_LINE:
+    failures.append(
+        f"road edge {ROAD_EDGE}, fence line {FENCE_LINE} and building line "
+        f"{BUILDING_LINE} are out of order"
+    )
 assert re.search(
-    r"side \* \(ROAD_EDGE \+ Bounds\.radius\(prop\) \+ randf_range\(", chunk_gd
-), "scattered props no longer offset by ROAD_EDGE + their own measured radius"
+    r"ROAD_EDGE \+ Bounds\.radius\(prop\) \+ ROAD_CLEARANCE", chunk_gd
+), "planted props are no longer pushed out by their own measured radius"
+print(f"road edge {ROAD_EDGE} < fence {FENCE_LINE} < buildings {BUILDING_LINE}")
 
-scatters = re.findall(r"_scatter\((\w+), \d+, ([-\d.]+),", chunk_gd)
-assert scatters, "no _scatter() calls found"
-for name, gap_min in scatters:
-    if float(gap_min) < 0:
-        failures.append(
-            f"_scatter({name}, ...) gap_min={gap_min} lets props overhang the track"
-        )
-print(f"{len(scatters)} scatter bands, all clear of track edge {ROAD_EDGE}")
 
-# Flat path stones sit on the running surface, so they must never cover a lane
-# centre or they read as something to dodge.
-PATH_JITTER = const(chunk_gd, "PATH_JITTER")
-PATH_FIT_WIDTH = const(chunk_gd, "PATH_FIT_WIDTH")
-PATH_LANE_CLEARANCE = const(chunk_gd, "PATH_LANE_CLEARANCE")
+def collision_width(path: Path) -> float:
+    return float(
+        re.search(
+            r'\[sub_resource type="BoxShape3D".*?\nsize = Vector3\(([-\d.]+),',
+            path.read_text(encoding="utf-8"),
+            re.S,
+        ).group(1)
+    )
+
+
 lanes = [
     float(v)
     for v in re.search(r"const LANE_POSITIONS: Array\[float\] = \[([^\]]+)\]", chunk_gd)
     .group(1)
     .split(",")
 ]
-path_offsets = [
+player_lanes = [
     float(v)
-    for v in re.search(r"const PATH_OFFSETS: Array\[float\] = \[([^\]]+)\]", chunk_gd)
+    for v in re.search(r"const LANE_POSITIONS: Array\[float\] = \[([^\]]+)\]", player)
     .group(1)
     .split(",")
 ]
-stone_half = PATH_FIT_WIDTH / 2 + PATH_JITTER
-for offset in path_offsets:
-    for sign in (-1.0, 1.0):
-        near, far = sign * offset - stone_half, sign * offset + stone_half
-        for lane in lanes:
-            if near - PATH_LANE_CLEARANCE <= lane <= far + PATH_LANE_CLEARANCE:
-                failures.append(
-                    f"path stone at x={sign * offset:+.2f} (+/-{stone_half:.2f}) "
-                    f"crowds lane centre {lane}"
-                )
-print(f"path stones at +/-{path_offsets}, half-span {stone_half:.2f}, lanes {lanes}")
+if lanes != player_lanes:
+    failures.append(f"chunk lanes {lanes} differ from player lanes {player_lanes}")
+lane_gap = lanes[1] - lanes[0]
+player_radius = float(
+    re.search(
+        r"radius = ([\d.]+)", (ROOT / "player.tscn").read_text(encoding="utf-8")
+    ).group(1)
+)
+floor_width = collision_width(ROOT / "track_chunk.tscn")
+if lanes[-1] + player_radius > floor_width / 2:
+    failures.append(f"outer lane {lanes[-1]} hangs off the {floor_width} wide floor")
+for path in sorted(ROOT.glob("obstacle_*.tscn")):
+    reach = collision_width(path) / 2 + player_radius
+    if "wide" in path.name:
+        if not lane_gap / 2 < reach < lane_gap * 1.5:
+            failures.append(
+                f"{path.name}: reach {reach:.2f} must block two lanes and free the third"
+            )
+    elif reach >= lane_gap:
+        failures.append(f"{path.name}: reach {reach:.2f} spills into the next lane")
+print(f"lanes {lanes}, gap {lane_gap}, player radius {player_radius}")
 
 # Laundry is decorative, but a hem dangling below the collider would promise
 # clearance the physics doesn't give.

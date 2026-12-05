@@ -63,6 +63,7 @@ glb faces -Z in Godot — away from the chase camera.
   therefore runs windowed.
 
 When adding new nodes/scripts, follow Godot conventions:
+
 - Scripts extending Node types go alongside their `.tscn` scene files
 - Attach scripts via the Godot editor (not manually creating `.uid` files)
 - Use `res://` paths for all in-project resource references

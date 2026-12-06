@@ -38,7 +38,9 @@ A three-lane endless runner. `main.tscn` is the registered main scene.
   playback live here.
 - `models/player.glb` — the animated character (peci, baju koko, sarung,
   sandal jepit). **Generated, not hand-modelled.** Clips: `Idle`, `Run`,
-  `Jump`, `Slide`.
+  `Jump`, `Slide`, `Hit`. The sarong hangs from four panel bones
+  (`SarongFront_L/R`, `SarongBack_L/R`) that every pose solves from where
+  each leg is, so a new pose cannot push a leg through the cloth.
 - `blender/build_player.py` — the source of truth for that glb. Edit the
   constants there and re-export; never edit the glb directly.
 

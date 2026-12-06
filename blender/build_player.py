@@ -1,73 +1,73 @@
-"""Builds the kampung-boy runner character (peci + baju koko + sarung + sandal jepit)
-matching player.png, rigs it, authors Idle/Run/Jump/Slide, and exports models/player.glb.
-
-Run:  blender --background --python blender/build_player.py
-"""
-
 # ruff: noqa: E402
 # pyright: reportMissingImports=false
-# bpy/mathutils only exist inside Blender's bundled interpreter.
 
 import math
 import os
 
+import bmesh
 import bpy
 from mathutils import Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 OUT_GLB = os.path.join(ROOT, "models", "player.glb")
-# Kept out of res:// so Godot does not try to import the .blend and demand a
-# configured Blender executable; models/player.glb is the committed artifact.
 OUT_BLEND = os.path.join(HERE, ".out", "player.blend")
-OUT_PREVIEW = os.path.join(HERE, "preview.png")
 
 TAU = math.pi * 2.0
 X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
+FRAME_RATE = 30
 
-# Blender is Z-up / -Y forward; glTF export flips it to Godot's Y-up / -Z forward,
-# so a character facing -Y here ends up running away from the camera in Godot.
-
-# --- Proportions, metres, soles at z=0 (traced off player.png) ----------------
-H_TOTAL = 1.55
 Z_ANKLE, Z_KNEE, Z_HIP = 0.09, 0.42, 0.78
-Z_WAIST, Z_CHEST, Z_SHOULDER, Z_NECK = 0.80, 1.02, 1.07, 1.09
-Z_HEAD, Z_HEAD_TOP, Z_PECI_TOP = 1.25, 1.40, 1.46
-X_SHOULDER, X_ELBOW, X_WRIST, X_FINGER = 0.15, 0.40, 0.56, 0.69
-X_LEG = 0.105
-# In player.png the baju koko hem hangs over the sarung rather than tucking in,
-# so the shirt bottom sits below the sarung's top edge.
-# The hem sits at mid-calf rather than at the ankle. Measured against the posed
-# mesh, the trailing shin reaches 230 mm outside the cloth at z=0.22, so an
-# ankle-length hem cannot contain the stride; hitching the sarung up to move is
-# also what people actually do.
-Z_SARONG_TOP, Z_SARONG_HEM = 0.78, 0.285
-Z_SHIRT_HEM = 0.60
+Z_CHEST, Z_SHOULDER, Z_NECK = 1.00, 1.05, 1.09
+Z_HEAD, HEAD_RADIUS = 1.275, 0.165
+Z_CAP_BRIM, Z_CAP_TOP = 1.325, 1.46
+EYE_HEIGHT = -0.022
+X_SHOULDER, X_ELBOW, X_WRIST, X_FINGER = 0.16, 0.37, 0.53, 0.66
+X_LEG = 0.095
+Z_SARONG_TOP, Z_SARONG_HEM = 0.78, 0.21
+Z_SHIRT_HEM = 0.61
+
+THIGH_LENGTH = Z_HIP - Z_KNEE
+SHIN_LENGTH = Z_KNEE - Z_ANKLE
+HIP_PIVOT = Vector((0.0, 0.0, Z_HIP))
+SOLE_POINTS = (Vector((0.0, 0.07, -Z_ANKLE)), Vector((0.0, -0.19, -Z_ANKLE)))
+SEAT_POINT = Vector((0.0, 0.135, -0.15))
+BACK_POINT = Vector((0.0, 0.125, 0.02))
+CAP_POINT = Vector((0.0, 0.172, 0.26))
+
+TORSO_GIRTH = 1.05
+SLEEVE_GIRTH = 0.36
+HEM_BAND_V = 0.143
+CUFF_BAND_V = 0.24
+
+PANEL_LENGTH = Z_SARONG_TOP - Z_SARONG_HEM
+PANEL_HINGE_DEPTH = 0.13
+PANEL_HINGE_SPREAD = 0.08
+PANEL_FLARE = 0.05
+CLOTH_GAP = 0.022
+GROUND_GAP = 0.02
+
+RUN_THIGH_CENTRE = -0.06
+RUN_THIGH_SWING = 0.38
+RUN_KNEE_FOLD = 0.80
+RUN_FLIGHT_LIFT = 0.05
 
 
-# --- Materials ---------------------------------------------------------------
 def mat(name, color, rough=0.65, image=None):
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    bsdf = m.node_tree.nodes["Principled BSDF"]
+    material = bpy.data.materials.new(name)
+    material.use_nodes = True
+    bsdf = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
     bsdf.inputs["Base Color"].default_value = (*color, 1.0)
     bsdf.inputs["Roughness"].default_value = rough
     if image is not None:
-        tex = m.node_tree.nodes.new("ShaderNodeTexImage")
+        tex = material.node_tree.nodes.new("ShaderNodeTexImage")
         tex.image = image
-        tex.location = (-400, 200)
-        m.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-    m.diffuse_color = (*color, 1.0)  # viewport/workbench fallback
-    return m
+        material.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    return material
 
 
 def make_plaid(size=256, repeats=4):
-    """Green/blue/white sarung check, baked straight to pixels so the glTF carries
-    a real texture instead of a procedural node tree the exporter would drop."""
     img = bpy.data.images.new("SarongPlaid", size, size, alpha=False)
-    # player.png reads as a bright grass green with *thin* navy/white stripes.
-    # The earlier mix had wide dark bands, which averaged out to near-black once
-    # the mesh was shaded.
     base, dark, blue, white = (
         (0.185, 0.420, 0.105),
         (0.120, 0.300, 0.070),
@@ -94,8 +94,56 @@ def make_plaid(size=256, repeats=4):
     return img
 
 
-# --- Primitive helpers -------------------------------------------------------
-PARTS = []  # (object, weight_spec)
+def kawung(along, across):
+    cell = 0.042
+    a = (along / cell) % 1.0 - 0.5
+    b = (across / cell) % 1.0 - 0.5
+    diagonals = ((a - b) * 0.7071, (a + b) * 0.7071)
+    for u, v in (diagonals, diagonals[::-1]):
+        petal = ((abs(u) - 0.24) / 0.20) ** 2 + (v / 0.10) ** 2
+        if petal < 0.12:
+            return False
+        if petal < 1.0:
+            return True
+    return False
+
+
+def batik_band(along, across, depth, ink, ground):
+    if min(across, depth - across) < 0.005 or kawung(along, across):
+        return ink
+    return ground
+
+
+def make_batik(width=1024, height=512):
+    img = bpy.data.images.new("ShirtBatik", width, height, alpha=False)
+    white, ground, ink = (0.95, 0.95, 0.96), (0.80, 0.87, 0.94), (0.09, 0.16, 0.40)
+    px = [1.0] * (width * height * 4)
+    for y in range(height):
+        v = (y + 0.5) / height
+        for x in range(width):
+            u = (x + 0.5) / width * 2.0
+            color = white
+            if u >= 1.0:
+                if v < CUFF_BAND_V:
+                    cuff = v / CUFF_BAND_V * 0.07
+                    color = batik_band((u - 1.0) * SLEEVE_GIRTH, cuff, 0.07, ink, ground)
+            elif v < HEM_BAND_V:
+                hem = v / HEM_BAND_V * 0.09
+                color = batik_band(u * TORSO_GIRTH, hem, 0.09, ink, ground)
+            elif abs(u - 0.75) < 0.022:
+                strip = (u - 0.728) * TORSO_GIRTH
+                color = batik_band(v * 0.5, strip, 0.044 * TORSO_GIRTH, ink, ground)
+            elif 0.03 < u < 0.47 and 0.571 < v < 0.80:
+                yoke = (v - 0.571) * 0.33
+                color = batik_band(u * TORSO_GIRTH, yoke, 0.229 * 0.33, ink, ground)
+            i = (y * width + x) * 4
+            px[i], px[i + 1], px[i + 2] = color
+    img.pixels.foreach_set(px)
+    img.pack()
+    return img
+
+
+PARTS = []
 
 
 def _finish(obj, material, weights, scale=(1, 1, 1), rot=(0, 0, 0), smooth=True):
@@ -104,9 +152,8 @@ def _finish(obj, material, weights, scale=(1, 1, 1), rot=(0, 0, 0), smooth=True)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     obj.data.materials.append(material)
-    if smooth:
-        for p in obj.data.polygons:
-            p.use_smooth = True
+    for polygon in obj.data.polygons:
+        polygon.use_smooth = smooth
     PARTS.append((obj, weights))
     return obj
 
@@ -115,121 +162,118 @@ def sphere(name, loc, r, material, weights, scale=(1, 1, 1), segs=20, rings=12):
     bpy.ops.mesh.primitive_uv_sphere_add(
         segments=segs, ring_count=rings, radius=r, location=loc
     )
-    o = bpy.context.object
-    o.name = name
-    return _finish(o, material, weights, scale)
+    obj = bpy.context.object
+    obj.name = name
+    return _finish(obj, material, weights, scale)
 
 
-def cyl(
-    name, loc, r, depth, material, weights, scale=(1, 1, 1), rot=(0, 0, 0), verts=20
-):
+def cyl(name, loc, r, depth, material, weights, scale=(1, 1, 1), verts=20):
     bpy.ops.mesh.primitive_cylinder_add(
         vertices=verts, radius=r, depth=depth, location=loc
     )
-    o = bpy.context.object
-    o.name = name
-    return _finish(o, material, weights, scale, rot)
+    obj = bpy.context.object
+    obj.name = name
+    return _finish(obj, material, weights, scale)
 
 
-def cone(
-    name,
-    loc,
-    r1,
-    r2,
-    depth,
-    material,
-    weights,
-    scale=(1, 1, 1),
-    rot=(0, 0, 0),
-    verts=24,
-):
-    bpy.ops.mesh.primitive_cone_add(
-        vertices=verts, radius1=r1, radius2=r2, depth=depth, location=loc
-    )
-    o = bpy.context.object
-    o.name = name
-    return _finish(o, material, weights, scale, rot)
-
-
-def box(name, loc, size, material, weights, rot=(0, 0, 0), smooth=False):
+def box(name, loc, size, material, weights, rot=(0, 0, 0)):
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
-    o = bpy.context.object
-    o.name = name
-    return _finish(o, material, weights, size, rot, smooth)
+    obj = bpy.context.object
+    obj.name = name
+    return _finish(obj, material, weights, size, rot, smooth=False)
 
 
-def limb(name, p0, p1, r1, r2, material, weights, segs=16):
-    """Capsule-ish tapered cylinder between two points, plus a sphere at the joint."""
+def limb(name, p0, p1, r1, r2, material, weights, segs=10):
     a, b = Vector(p0), Vector(p1)
     d = b - a
     bpy.ops.mesh.primitive_cone_add(
         vertices=segs, radius1=r1, radius2=r2, depth=d.length, location=(a + b) / 2.0
     )
-    o = bpy.context.object
-    o.name = name
-    o.rotation_mode = "QUATERNION"
-    o.rotation_quaternion = Z.rotation_difference(d.normalized())
-    bpy.context.view_layer.objects.active = o
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    o.data.materials.append(material)
-    for p in o.data.polygons:
-        p.use_smooth = True
-    PARTS.append((o, weights))
-    return o
+    obj = bpy.context.object
+    obj.name = name
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = Z.rotation_difference(d.normalized())
+    return _finish(obj, material, weights)
 
 
-def loft(name, rings, material, weights, uv_span=(1.0, 1.0), smooth=True):
-    """Stitch rings of equal vertex count into a closed tube.
+def trim(obj, keep):
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.delete(
+        bm, geom=[v for v in bm.verts if not keep(v.co)], context="VERTS"
+    )
+    bm.to_mesh(obj.data)
+    bm.free()
 
-    Each ring is a list of (x, y, z), ordered counter-clockwise seen from +Z so
-    the side faces end up pointing outwards. Needed where a lathed cone cannot
-    express the cross-section, i.e. the sarung.
-    """
+
+def ring(cx, cy, z, rx, ry, count=24, power=2.0):
+    exponent = 2.0 / power
+    points = []
+    for i in range(count):
+        cs, sn = math.cos(TAU * i / count), math.sin(TAU * i / count)
+        points.append(
+            (
+                cx + rx * math.copysign(abs(cs) ** exponent, cs),
+                cy + ry * math.copysign(abs(sn) ** exponent, sn),
+                z,
+            )
+        )
+    return points
+
+
+def ring_x(x, cz, ry, rz, count=14):
+    return [
+        (x, ry * math.cos(TAU * i / count), cz + rz * math.sin(TAU * i / count))
+        for i in range(count)
+    ]
+
+
+def loft(name, rings, material, weights, uv_span=(1.0, 1.0), uv_origin=(0.0, 0.0)):
     n, nr = len(rings[0]), len(rings)
-    verts = [v for ring in rings for v in ring]
+    verts = [v for points in rings for v in points]
     us, vs = uv_span
+    uo, vo = uv_origin
     faces, uvs = [], []
     for r in range(nr - 1):
         a, b = r * n, (r + 1) * n
-        v0, v1 = r / (nr - 1) * vs, (r + 1) / (nr - 1) * vs
+        v0, v1 = vo + r / (nr - 1) * vs, vo + (r + 1) / (nr - 1) * vs
         for i in range(n):
             j = (i + 1) % n
             faces.append((a + i, a + j, b + j, b + i))
-            # i+1 rather than the wrapped j, so the seam column gets u=us
-            # instead of snapping back to 0 and mirroring the whole texture.
-            u0, u1 = i / n * us, (i + 1) / n * us
+            u0, u1 = uo + i / n * us, uo + (i + 1) / n * us
             uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-    # Flat caps: the waist is hidden under the shirt, and at this scale the hem
-    # reads as a thick edge rather than an opening. Their UVs never show.
     faces.append(tuple(range(n - 1, -1, -1)))
     top = (nr - 1) * n
     faces.append(tuple(range(top, top + n)))
     uvs += [(0.0, 0.0)] * (2 * n)
 
-    me = bpy.data.meshes.new(name)
-    me.from_pydata(verts, [], faces)
-    me.validate()
-    # Must match the name the primitive_*_add operators use, or joining the
-    # parts later leaves the sarung on a second UV layer the shader ignores.
-    layer = me.uv_layers.new(name="UVMap")
-    for loop_i, uv in enumerate(uvs):
-        layer.data[loop_i].uv = uv
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    mesh.validate()
+    layer = mesh.uv_layers.new(name="UVMap")
+    for loop_index, uv in enumerate(uvs):
+        layer.data[loop_index].uv = uv
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
 
-    o = bpy.data.objects.new(name, me)
-    bpy.context.collection.objects.link(o)
-    o.data.materials.append(material)
-    if smooth:
-        for p in o.data.polygons:
-            p.use_smooth = True
-    PARTS.append((o, weights))
-    return o
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(material)
+    for polygon in obj.data.polygons:
+        polygon.use_smooth = True
+    PARTS.append((obj, weights))
+    return obj
 
 
-# --- Weight specs ------------------------------------------------------------
-# A string = rigid bind to that bone. A callable = per-vertex weights, used for
-# the two single-island garments that actually have to bend (shirt and sarung).
 def clamp01(v):
     return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
 
 
 def smoothstep(a, b, v):
@@ -237,45 +281,55 @@ def smoothstep(a, b, v):
     return t * t * (3.0 - 2.0 * t)
 
 
+def panel_weights(co, share=1.0):
+    drop = share * smoothstep(Z_SARONG_TOP - 0.02, Z_SARONG_TOP - 0.16, co[2])
+    front = smoothstep(0.10, -0.10, co[1])
+    left = smoothstep(-0.07, 0.07, co[0])
+    return {
+        "Hips": share - drop,
+        "SarongFront_L": drop * front * left,
+        "SarongFront_R": drop * front * (1.0 - left),
+        "SarongBack_L": drop * (1.0 - front) * left,
+        "SarongBack_R": drop * (1.0 - front) * (1.0 - left),
+    }
+
+
+def face_depth(x, height, lift=0.0):
+    inside = HEAD_RADIUS**2 - x * x - (height / 1.03) ** 2
+    return -0.96 * math.sqrt(inside) - lift
+
+
 def shirt_weights(co):
     z = co[2]
-    # Overlapping ramps rather than hard z cuts, so the shirt shears smoothly
-    # across the spine instead of creasing at a single ring of vertices.
     chest = smoothstep(0.88, 1.00, z)
     hips = 1.0 - smoothstep(0.72, 0.88, z)
-    spine = max(0.0, 1.0 - chest - hips)
-    return {"Chest": chest, "Spine": spine, "Hips": hips}
+    weights = panel_weights(co, hips)
+    weights["Chest"] = chest
+    weights["Spine"] = max(0.0, 1.0 - chest - hips)
+    return weights
 
 
-# A sarung is a closed tube, not two trouser legs: it sways with the stride but
-# never splits. Leg influence is therefore capped below 1.0, otherwise a
-# full-amplitude counter-swing rips the tube apart at the centre line. It still
-# has to be high enough that the leading knee carries the cloth with it instead
-# of passing through a rigid shell. Too high and the hem goes ragged: it lifts
-# sharply over the leading knee and the leg appears to burst out of a notch in
-# the middle of the cloth, which looks worse than the clipping it prevents.
-SARONG_LEG_MAX = 0.40
+def arm_weights(side, tag):
+    def weights(co):
+        x = co[0] * side
+        elbow = smoothstep(X_ELBOW - 0.05, X_ELBOW + 0.05, x)
+        return {"UpperArm_" + tag: 1.0 - elbow, "LowerArm_" + tag: elbow}
+
+    return weights
 
 
-def sarong_weights(co):
-    x, z = co[0], co[2]
-    # Reaches further up than the hem: the knee is still inside the cloth at
-    # z=0.44, so the sway has to have started well above that.
-    sway = SARONG_LEG_MAX * (1.0 - smoothstep(0.20, 0.72, z))  # 0 at the waist
-    # Smooth left/right blend instead of a hard x>=0 test, which would put a
-    # weight discontinuity straight down the front of the cloth.
-    fx = clamp01(0.5 + x / 0.34)
-    return {
-        "Hips": 1.0 - sway,
-        "UpperLeg_L": sway * fx,
-        "UpperLeg_R": sway * (1.0 - fx),
-    }
+def leg_weights(tag):
+    def weights(co):
+        knee = smoothstep(Z_KNEE + 0.05, Z_KNEE - 0.05, co[2])
+        return {"UpperLeg_" + tag: 1.0 - knee, "LowerLeg_" + tag: knee}
+
+    return weights
 
 
 def apply_weights(obj, spec):
     if isinstance(spec, str):
-        g = obj.vertex_groups.new(name=spec)
-        g.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
+        group = obj.vertex_groups.new(name=spec)
+        group.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
         return
     groups = {}
     for v in obj.data.vertices:
@@ -287,332 +341,266 @@ def apply_weights(obj, spec):
             groups[bone].add([v.index], w, "REPLACE")
 
 
-# --- Character ---------------------------------------------------------------
-def build_mesh():
-    plaid = make_plaid()
-    SKIN = mat("Skin", (0.80, 0.34, 0.11), 0.70)
-    SHIRT = mat("ShirtWhite", (0.88, 0.89, 0.92), 0.70)
-    SHIRT_LINE = mat("ShirtSeam", (0.70, 0.71, 0.75), 0.70)
-    BLACK = mat("Black", (0.012, 0.012, 0.016), 0.55)
-    SARONG = mat("Sarong", (0.20, 0.45, 0.13), 0.80, image=plaid)
-    EYE_W = mat("EyeWhite", (0.90, 0.90, 0.90), 0.35)
-    EYE_IRIS = mat("EyeIris", (0.21, 0.095, 0.035), 0.30)
-    MOUTH = mat("Mouth", (0.28, 0.07, 0.06), 0.55)
-    BLUE = mat("SandalBlue", (0.025, 0.110, 0.480), 0.50)
-    TAN = mat("SandalSole", (0.52, 0.19, 0.045), 0.65)
-
-    # Head ---------------------------------------------------------------
+def build_head(skin, black, hair_color, eye_white, iris, mouth):
     sphere(
         "Head",
         (0, 0, Z_HEAD),
-        0.145,
-        SKIN,
+        HEAD_RADIUS,
+        skin,
         "Head",
-        scale=(1.0, 0.97, 1.04),
-        segs=24,
-        rings=16,
+        scale=(1.0, 0.96, 1.03),
+        segs=28,
+        rings=18,
     )
-    sphere(
-        "Ear_L",
-        (0.142, 0.005, Z_HEAD - 0.005),
-        0.040,
-        SKIN,
+    hair = sphere(
+        "Hair",
+        (0, 0, Z_HEAD),
+        HEAD_RADIUS + 0.004,
+        hair_color,
         "Head",
-        scale=(0.45, 0.85, 1.15),
+        scale=(1.0, 0.96, 1.03),
+        segs=28,
+        rings=18,
     )
-    sphere(
-        "Ear_R",
-        (-0.142, 0.005, Z_HEAD - 0.005),
-        0.040,
-        SKIN,
-        "Head",
-        scale=(0.45, 0.85, 1.15),
+    trim(
+        hair,
+        lambda co: co.z > Z_HEAD + 0.03
+        or (co.y > 0.03 and co.z > Z_HEAD - 0.015)
+        or (abs(co.x) > 0.125 and co.y > -0.06 and co.z > Z_HEAD - 0.05),
     )
-    sphere(
-        "Nose",
-        (0, -0.132, Z_HEAD - 0.015),
-        0.033,
-        SKIN,
-        "Head",
-        scale=(0.95, 0.9, 0.75),
-    )
-    cyl(
-        "Neck",
-        (0, 0, Z_NECK - 0.045),
-        0.058,
-        0.11,
-        SKIN,
-        "Neck",
-        scale=(1.0, 0.92, 1.0),
-    )
+    nose = (0, face_depth(0.0, -0.06, 0.004), Z_HEAD - 0.06)
+    sphere("Nose", nose, 0.030, skin, "Head", (1.0, 0.8, 0.75))
+    cyl("Neck", (0, 0, 1.095), 0.055, 0.07, skin, "Neck")
 
-    for sx, tag in ((1, "L"), (-1, "R")):
-        ex = 0.062 * sx
+    for side, tag in ((1, "L"), (-1, "R")):
+        eye_x = 0.066 * side
+        iris_z = Z_HEAD + EYE_HEIGHT - 0.004
+        sphere(
+            "Ear_" + tag,
+            (0.160 * side, 0.01, Z_HEAD - 0.03),
+            0.042,
+            skin,
+            "Head",
+            (0.4, 0.8, 1.1),
+        )
         sphere(
             "EyeWhite_" + tag,
-            (ex, -0.110, Z_HEAD + 0.030),
-            0.052,
-            EYE_W,
+            (eye_x, face_depth(eye_x, EYE_HEIGHT) + 0.016, Z_HEAD + EYE_HEIGHT),
+            0.050,
+            eye_white,
             "Head",
-            scale=(1.0, 0.55, 0.86),
+            (0.92, 0.42, 0.80),
         )
-        # Small enough to leave a ring of sclera showing; at the previous size
-        # the iris filled the eye and both eyes read as flat black discs.
         sphere(
             "EyeIris_" + tag,
-            (ex, -0.136, Z_HEAD + 0.024),
-            0.027,
-            EYE_IRIS,
+            (eye_x - 0.002 * side, face_depth(eye_x, EYE_HEIGHT, 0.002), iris_z),
+            0.030,
+            iris,
             "Head",
-            scale=(1.0, 0.42, 1.0),
+            (1.0, 0.25, 1.05),
         )
         sphere(
             "Pupil_" + tag,
-            (ex, -0.147, Z_HEAD + 0.024),
-            0.013,
-            BLACK,
+            (eye_x - 0.002 * side, face_depth(eye_x, EYE_HEIGHT, 0.0075), iris_z),
+            0.015,
+            black,
             "Head",
-            scale=(1.0, 0.40, 1.0),
+            (1.0, 0.25, 1.0),
+        )
+        sphere(
+            "EyeGlint_" + tag,
+            (eye_x + 0.009, face_depth(eye_x, EYE_HEIGHT, 0.010), iris_z + 0.012),
+            0.006,
+            eye_white,
+            "Head",
+            (1.0, 0.4, 1.0),
+        )
+        box(
+            "EyeLid_" + tag,
+            (eye_x, face_depth(eye_x, EYE_HEIGHT + 0.038, 0.004), iris_z + 0.042),
+            (0.086, 0.014, 0.009),
+            black,
+            "Head",
+            rot=(0, math.radians(-6 * side), 0),
         )
         box(
             "Brow_" + tag,
-            (ex + 0.004 * sx, -0.126, Z_HEAD + 0.092),
-            (0.092, 0.030, 0.023),
-            BLACK,
+            (eye_x + 0.004 * side, face_depth(eye_x, EYE_HEIGHT + 0.062, 0.002), iris_z + 0.066),
+            (0.086, 0.022, 0.022),
+            black,
             "Head",
-            rot=(0, math.radians(-8 * sx), 0),
+            rot=(0, math.radians(-10 * side), 0),
         )
-    box("Mouth", (0, -0.126, Z_HEAD - 0.082), (0.062, 0.028, 0.013), MOUTH, "Head")
 
-    # Peci (songkok) ------------------------------------------------------
-    cyl(
-        "HairFringe",
-        (0, 0, 1.330),
-        0.150,
-        0.055,
-        BLACK,
-        "Head",
-        scale=(1.0, 0.98, 1.0),
-        verts=24,
+    bpy.ops.mesh.primitive_torus_add(
+        major_radius=0.05,
+        minor_radius=0.007,
+        major_segments=32,
+        minor_segments=8,
+        location=(0, face_depth(0.02, -0.113, 0.003), Z_HEAD - 0.07),
     )
-    # A songkok is a slightly *flared* truncated cone with an almost flat top,
-    # not a dome: wider at the crown than at the brow.
-    cone(
-        "Peci",
-        (0, 0, Z_PECI_TOP - 0.070),
-        0.150,
-        0.159,
-        0.140,
-        BLACK,
+    smile = bpy.context.object
+    smile.name = "Mouth"
+    _finish(smile, mouth, "Head", rot=(math.pi / 2, 0, 0))
+    trim(smile, lambda co: co.z < Z_HEAD - 0.106)
+
+    loft(
+        "Cap",
+        [
+            ring(0, 0, Z_CAP_BRIM, 0.171, 0.174, 32),
+            ring(0, 0, 1.40, 0.173, 0.176, 32),
+            ring(0, 0, Z_CAP_TOP - 0.015, 0.168, 0.171, 32),
+            ring(0, 0, Z_CAP_TOP, 0.154, 0.157, 32),
+        ],
+        black,
         "Head",
-        scale=(1.0, 0.97, 1.0),
-        verts=32,
+    )
+
+
+def build_torso(shirt, batik):
+    stations = (
+        (Z_SHIRT_HEM, 0.178, 0.160),
+        (0.70, 0.172, 0.154),
+        (0.80, 0.162, 0.142),
+        (0.92, 0.156, 0.128),
+        (1.00, 0.158, 0.124),
+        (1.05, 0.150, 0.112),
+        (1.09, 0.105, 0.085),
+        (1.115, 0.070, 0.065),
+    )
+    loft(
+        "Shirt",
+        [ring(0, 0, z, rx, ry, 28, 3.2) for z, rx, ry in stations],
+        batik,
+        shirt_weights,
+        uv_span=(0.5, 1.0),
+    )
+    cyl("Collar", (0, 0, 1.105), 0.078, 0.05, shirt, "Neck", (1.0, 0.92, 1.0))
+
+
+def build_arm(side, tag, batik, skin):
+    stations = (
+        (0.10, 0.030),
+        (0.115, 0.058),
+        (0.15, 0.070),
+        (0.25, 0.064),
+        (0.32, 0.060),
+        (0.345, 0.059),
+        (X_ELBOW, 0.058),
+        (0.395, 0.056),
+        (0.42, 0.055),
+        (0.50, 0.050),
+        (0.505, 0.055),
+        (X_WRIST, 0.055),
+    )
+    loft(
+        "Sleeve_" + tag,
+        [ring_x(x * side, Z_SHOULDER, r * 0.95, r) for x, r in reversed(stations)],
+        batik,
+        arm_weights(side, tag),
+        uv_span=(0.5, 1.0),
+        uv_origin=(0.5, 0.0),
     )
     sphere(
-        "PeciTop",
-        (0, 0, Z_PECI_TOP - 0.018),
-        0.159,
-        BLACK,
-        "Head",
-        scale=(1.0, 0.97, 0.26),
-        segs=32,
+        "Palm_" + tag,
+        ((X_WRIST + 0.055) * side, 0, Z_SHOULDER),
+        1.0,
+        skin,
+        "Hand_" + tag,
+        (0.068, 0.046, 0.026),
+    )
+    sphere(
+        "Thumb_" + tag,
+        ((X_WRIST + 0.035) * side, -0.046, Z_SHOULDER - 0.004),
+        1.0,
+        skin,
+        "Hand_" + tag,
+        (0.030, 0.018, 0.015),
     )
 
-    # Baju koko -----------------------------------------------------------
-    # The hem hangs *over* the sarung in player.png, so the shirt runs lower
-    # than the waist line rather than stopping at it.
-    # The hem has to stay clearly narrower than the sarung it overlaps; at equal
-    # radii the two surfaces interpenetrate and the shirt pokes through.
-    cone(
-        "Shirt",
-        (0, 0, (Z_SHIRT_HEM + 1.10) / 2.0),
-        0.184,
-        0.176,
-        1.10 - Z_SHIRT_HEM,
-        SHIRT,
-        shirt_weights,
-        scale=(1.0, 0.76, 1.0),
-        verts=28,
-    )
-    cyl(
-        "Collar",
-        (0, 0, Z_NECK + 0.028),
-        0.086,
-        0.062,
-        SHIRT,
-        "Neck",
-        scale=(1.0, 0.92, 1.0),
-    )
-    # Stops at the shirt hem; running it lower pokes the seam through the sarung.
-    box(
-        "Placket",
-        (0, -0.132, (Z_SHIRT_HEM + 1.10) / 2.0 + 0.02),
-        (0.015, 0.030, 1.10 - Z_SHIRT_HEM - 0.06),
-        SHIRT_LINE,
-        shirt_weights,
-    )
 
-    # Arms (T-pose) -------------------------------------------------------
-    for sx, tag in ((1, "L"), (-1, "R")):
-        sphere(
-            "Shoulder_" + tag,
-            (X_SHOULDER * sx, 0, Z_SHOULDER),
-            0.075,
-            SHIRT,
-            "Chest",
-            scale=(1.0, 0.92, 1.0),
-        )
-        limb(
-            "UpperArm_" + tag,
-            (X_SHOULDER * sx, 0, Z_SHOULDER),
-            (X_ELBOW * sx, 0, Z_SHOULDER),
-            0.070,
-            0.058,
-            SHIRT,
-            "UpperArm_" + tag,
-        )
-        sphere(
-            "Elbow_" + tag,
-            (X_ELBOW * sx, 0, Z_SHOULDER),
-            0.058,
-            SHIRT,
-            "LowerArm_" + tag,
-        )
-        # Baju koko is long-sleeved: white runs all the way to the wrist and
-        # only the hand is skin.
-        limb(
-            "LowerArm_" + tag,
-            (X_ELBOW * sx, 0, Z_SHOULDER),
-            (X_WRIST * sx, 0, Z_SHOULDER),
-            0.057,
-            0.046,
-            SHIRT,
-            "LowerArm_" + tag,
-        )
-        cyl(
-            "Cuff_" + tag,
-            ((X_WRIST - 0.012) * sx, 0, Z_SHOULDER),
-            0.049,
-            0.030,
-            SHIRT,
-            "LowerArm_" + tag,
-            rot=(0, math.radians(90), 0),
-        )
-        limb(
-            "Hand_" + tag,
-            (X_WRIST * sx, 0, Z_SHOULDER),
-            (X_FINGER * sx, 0, Z_SHOULDER - 0.012),
-            0.046,
-            0.026,
-            SKIN,
-            "Hand_" + tag,
-        )
-
-    # Sarung --------------------------------------------------------------
-    # A kain sarung is a sewn tube you step into; the slack from both sides is
-    # then folded to the front centre, overlapped, and the top edge rolled down
-    # over itself, with the hem level at the ankles. So the worn cross-section
-    # is not a circle. It is flattened front and back, rounded over the hips,
-    # carries a vertical overlap ridge down the front, and hangs wider at the
-    # hem than at the rolled waist.
-    segs, nring = 40, 11
-    fold_centre = TAU * 0.75 + 0.26  # front is -Y; the overlap sits off-centre
+def build_sarong(cloth):
+    segs, ring_count = 40, 11
+    fold_centre = TAU * 0.75 + 0.26
     rings = []
-    for ri in range(nring):
-        t = ri / (nring - 1)  # 0 at the hem, 1 at the waist
-        z = Z_SARONG_HEM + t * (Z_SARONG_TOP - Z_SARONG_HEM)
-        # Only a little wider than the torso. The waist still has to clear the
-        # hip joints (x=0.105, r=0.078), so it cannot close much further.
-        half_x = 0.204 - 0.012 * smoothstep(0.35, 1.0, t)
-        half_y = 0.196 - 0.030 * smoothstep(0.30, 1.0, t)
-        # Tuck the bottom ring in so the hem reads as a folded selvedge rather
-        # than a pipe sliced off square, which is what made the flat end cap
-        # catch the light.
-        hem = 1.0 - 0.085 * (1.0 - smoothstep(0.0, 0.05, t))
-        half_x, half_y = half_x * hem, half_y * hem
-        ring = []
-        for si in range(segs):
-            th = TAU * si / segs
-            cs, sn = math.cos(th), math.sin(th)
-            # Superellipse (exponent > 2): flat-ish panels front and back with
-            # the corners rounded over the hips.
-            ex = 2.0 / 3.2
-            px = half_x * math.copysign(abs(cs) ** ex, cs)
-            py = half_y * math.copysign(abs(sn) ** ex, sn)
-            # Soft vertical folds, so the cloth catches light as fabric rather
-            # than as a moulded bucket.
-            k = 1.0 + 0.012 * math.cos(5.0 * th)
-            d = (th - fold_centre + math.pi) % TAU - math.pi
-            fold = 0.022 * (1.0 - 0.45 * t) * math.exp(-((d / 0.52) ** 2))
-            ring.append((px * k, py * k - fold, z))
-        rings.append(ring)
-    # ~8 checks around the hem, kept roughly square against the drop.
-    loft("Sarong", rings, SARONG, sarong_weights, uv_span=(2.0, 0.95))
+    for ri in range(ring_count):
+        t = ri / (ring_count - 1)
+        z = lerp(Z_SARONG_HEM, Z_SARONG_TOP, t)
+        tuck = 1.0 - 0.03 * (1.0 - smoothstep(0.0, 0.05, t))
+        half_x = (0.172 - 0.014 * smoothstep(0.35, 1.0, t)) * tuck
+        half_y = (0.160 - 0.025 * smoothstep(0.30, 1.0, t)) * tuck
+        exposed = 1.0 - smoothstep(0.55, 0.68, t)
+        points = []
+        for x, y, _ in ring(0, 0, z, half_x, half_y, segs, 3.6):
+            angle = math.atan2(y, x) % TAU
+            ripple = 1.0 + 0.012 * exposed * math.cos(5.0 * angle)
+            d = (angle - fold_centre + math.pi) % TAU - math.pi
+            fold = 0.020 * exposed * math.exp(-((d / 0.52) ** 2))
+            points.append((x * ripple, y * ripple - fold, z))
+        rings.append(points)
+    loft("Sarong", rings, cloth, panel_weights, uv_span=(2.0, 0.95))
 
-    # Legs + sandals ------------------------------------------------------
-    for sx, tag in ((1, "L"), (-1, "R")):
+
+def build_leg(side, tag, skin, strap, sole):
+    x = X_LEG * side
+    stations = (
+        (0.80, 0.056),
+        (0.70, 0.060),
+        (0.55, 0.056),
+        (0.47, 0.051),
+        (Z_KNEE, 0.050),
+        (0.37, 0.048),
+        (0.30, 0.051),
+        (0.18, 0.042),
+        (0.10, 0.036),
+        (0.07, 0.036),
+    )
+    loft(
+        "Leg_" + tag,
+        [ring(x, 0, z, r, r, 14) for z, r in stations],
+        skin,
+        leg_weights(tag),
+    )
+    foot = "Foot_" + tag
+    sphere("FootMesh_" + tag, (x, -0.05, 0.062), 1.0, skin, foot, (0.045, 0.095, 0.034))
+    cyl("SandalSole_" + tag, (x, -0.055, 0.016), 0.058, 0.028, strap, foot, (1, 2.15, 1))
+    cyl("SandalBed_" + tag, (x, -0.055, 0.032), 0.052, 0.008, sole, foot, (1, 2.15, 1))
+    post_top = (x, -0.135, 0.078)
+    limb("ToePost_" + tag, (x, -0.135, 0.03), post_top, 0.010, 0.010, strap, foot)
+    for anchor in (1, -1):
         limb(
-            "Thigh_" + tag,
-            (X_LEG * sx, 0, Z_HIP),
-            (X_LEG * sx, 0, Z_KNEE),
-            0.078,
-            0.064,
-            SKIN,
-            "UpperLeg_" + tag,
-        )
-        sphere("Knee_" + tag, (X_LEG * sx, 0, Z_KNEE), 0.063, SKIN, "LowerLeg_" + tag)
-        limb(
-            "Shin_" + tag,
-            (X_LEG * sx, 0, Z_KNEE),
-            (X_LEG * sx, 0, Z_ANKLE),
-            0.062,
-            0.048,
-            SKIN,
-            "LowerLeg_" + tag,
-        )
-        box(
-            "Foot_" + tag,
-            (X_LEG * sx, -0.045, Z_ANKLE - 0.030),
-            (0.092, 0.195, 0.062),
-            SKIN,
-            "Foot_" + tag,
-        )
-        box(
-            "SandalSole_" + tag,
-            (X_LEG * sx, -0.050, 0.016),
-            (0.122, 0.265, 0.032),
-            BLUE,
-            "Foot_" + tag,
-        )
-        box(
-            "SandalBed_" + tag,
-            (X_LEG * sx, -0.050, 0.034),
-            (0.104, 0.245, 0.012),
-            TAN,
-            "Foot_" + tag,
-        )
-        for stx in (1, -1):
-            box(
-                f"Strap_{tag}{stx}",
-                (X_LEG * sx + 0.030 * stx, -0.108, 0.062),
-                (0.022, 0.100, 0.052),
-                BLUE,
-                "Foot_" + tag,
-                rot=(math.radians(28), 0, math.radians(26 * stx)),
-            )
-        cyl(
-            "Toepost_" + tag,
-            (X_LEG * sx, -0.150, 0.052),
-            0.012,
-            0.045,
-            BLUE,
-            "Foot_" + tag,
+            f"Strap_{tag}{anchor}",
+            post_top,
+            (x + 0.052 * anchor, -0.03, 0.04),
+            0.011,
+            0.011,
+            strap,
+            foot,
         )
 
-    # Bake weights, then fuse into one skinned mesh.
+
+def build_mesh():
+    skin = mat("Skin", (0.80, 0.34, 0.11), 0.70)
+    shirt = mat("ShirtWhite", (0.88, 0.89, 0.92), 0.70)
+    batik = mat("ShirtBatik", (0.88, 0.89, 0.92), 0.70, image=make_batik())
+    black = mat("Black", (0.012, 0.012, 0.016), 0.90)
+    hair_color = mat("Hair", (0.035, 0.022, 0.016), 0.40)
+    cloth = mat("Sarong", (0.20, 0.45, 0.13), 0.80, image=make_plaid())
+    eye_white = mat("EyeWhite", (0.90, 0.90, 0.90), 0.35)
+    iris = mat("EyeIris", (0.21, 0.095, 0.035), 0.30)
+    mouth = mat("Mouth", (0.28, 0.07, 0.06), 0.55)
+    strap = mat("SandalBlue", (0.025, 0.110, 0.480), 0.50)
+    sole = mat("SandalSole", (0.52, 0.19, 0.045), 0.65)
+
+    build_head(skin, black, hair_color, eye_white, iris, mouth)
+    build_torso(shirt, batik)
+    build_sarong(cloth)
+    for side, tag in ((1, "L"), (-1, "R")):
+        build_arm(side, tag, batik, skin)
+        build_leg(side, tag, skin, strap, sole)
+
     for obj, spec in PARTS:
         apply_weights(obj, spec)
-
     bpy.ops.object.select_all(action="DESELECT")
     for obj, _ in PARTS:
         obj.select_set(True)
@@ -620,57 +608,70 @@ def build_mesh():
     bpy.ops.object.join()
     body = bpy.context.object
     body.name = "PlayerBody"
-    try:
-        bpy.ops.object.shade_auto_smooth(angle=math.radians(38))
-    except Exception:
-        bpy.ops.object.shade_smooth()
+    body.data.set_sharp_from_angle(angle=math.radians(40))
     return body
 
 
-# --- Armature ----------------------------------------------------------------
 BONES = [
-    # name, head, tail, parent
     ("Hips", (0, 0, Z_HIP), (0, 0, 0.90), None),
     ("Spine", (0, 0, 0.90), (0, 0, Z_CHEST), "Hips"),
     ("Chest", (0, 0, Z_CHEST), (0, 0, Z_NECK), "Spine"),
-    ("Neck", (0, 0, Z_NECK), (0, 0, 1.16), "Chest"),
-    ("Head", (0, 0, 1.16), (0, 0, Z_HEAD_TOP + 0.04), "Neck"),
+    ("Neck", (0, 0, Z_NECK), (0, 0, 1.13), "Chest"),
+    ("Head", (0, 0, 1.13), (0, 0, Z_CAP_TOP), "Neck"),
 ]
-for _sx, _t in ((1, "L"), (-1, "R")):
+for _side, _tag in ((1, "L"), (-1, "R")):
+    _hinge_x = PANEL_HINGE_SPREAD * _side
     BONES += [
         (
-            "UpperArm_" + _t,
-            (X_SHOULDER * _sx, 0, Z_SHOULDER),
-            (X_ELBOW * _sx, 0, Z_SHOULDER),
+            "SarongFront_" + _tag,
+            (_hinge_x, -PANEL_HINGE_DEPTH, Z_SARONG_TOP),
+            (_hinge_x, -PANEL_HINGE_DEPTH, Z_SARONG_HEM),
+            "Hips",
+        ),
+        (
+            "SarongBack_" + _tag,
+            (_hinge_x, PANEL_HINGE_DEPTH, Z_SARONG_TOP),
+            (_hinge_x, PANEL_HINGE_DEPTH, Z_SARONG_HEM),
+            "Hips",
+        ),
+        (
+            "UpperArm_" + _tag,
+            (X_SHOULDER * _side, 0, Z_SHOULDER),
+            (X_ELBOW * _side, 0, Z_SHOULDER),
             "Chest",
         ),
         (
-            "LowerArm_" + _t,
-            (X_ELBOW * _sx, 0, Z_SHOULDER),
-            (X_WRIST * _sx, 0, Z_SHOULDER),
-            "UpperArm_" + _t,
+            "LowerArm_" + _tag,
+            (X_ELBOW * _side, 0, Z_SHOULDER),
+            (X_WRIST * _side, 0, Z_SHOULDER),
+            "UpperArm_" + _tag,
         ),
         (
-            "Hand_" + _t,
-            (X_WRIST * _sx, 0, Z_SHOULDER),
-            (X_FINGER * _sx, 0, Z_SHOULDER),
-            "LowerArm_" + _t,
-        ),
-        ("UpperLeg_" + _t, (X_LEG * _sx, 0, Z_HIP), (X_LEG * _sx, 0, Z_KNEE), "Hips"),
-        (
-            "LowerLeg_" + _t,
-            (X_LEG * _sx, 0, Z_KNEE),
-            (X_LEG * _sx, 0, Z_ANKLE),
-            "UpperLeg_" + _t,
+            "Hand_" + _tag,
+            (X_WRIST * _side, 0, Z_SHOULDER),
+            (X_FINGER * _side, 0, Z_SHOULDER),
+            "LowerArm_" + _tag,
         ),
         (
-            "Foot_" + _t,
-            (X_LEG * _sx, 0, Z_ANKLE),
-            (X_LEG * _sx, -0.16, 0.012),
-            "LowerLeg_" + _t,
+            "UpperLeg_" + _tag,
+            (X_LEG * _side, 0, Z_HIP),
+            (X_LEG * _side, 0, Z_KNEE),
+            "Hips",
+        ),
+        (
+            "LowerLeg_" + _tag,
+            (X_LEG * _side, 0, Z_KNEE),
+            (X_LEG * _side, 0, Z_ANKLE),
+            "UpperLeg_" + _tag,
+        ),
+        (
+            "Foot_" + _tag,
+            (X_LEG * _side, 0, Z_ANKLE),
+            (X_LEG * _side, -0.16, 0.012),
+            "LowerLeg_" + _tag,
         ),
     ]
-PARENT = {b[0]: b[3] for b in BONES}
+PARENT = {bone[0]: bone[3] for bone in BONES}
 
 
 def build_armature():
@@ -679,25 +680,22 @@ def build_armature():
     arm.name = "PlayerRig"
     arm.data.name = "PlayerRig"
     bpy.ops.object.mode_set(mode="EDIT")
-    eb = arm.data.edit_bones
-    for b in list(eb):
-        eb.remove(b)
+    edit_bones = arm.data.edit_bones
+    for bone in list(edit_bones):
+        edit_bones.remove(bone)
     for name, head, tail, _ in BONES:
-        b = eb.new(name)
-        b.head, b.tail, b.roll = Vector(head), Vector(tail), 0.0
+        bone = edit_bones.new(name)
+        bone.head, bone.tail, bone.roll = Vector(head), Vector(tail), 0.0
     for name, _, _, parent in BONES:
         if parent:
-            eb[name].parent = eb[parent]
-            eb[name].use_connect = False
+            edit_bones[name].parent = edit_bones[parent]
+            edit_bones[name].use_connect = False
     bpy.ops.object.mode_set(mode="OBJECT")
-    for pb in arm.pose.bones:
-        pb.rotation_mode = "QUATERNION"
+    for pose_bone in arm.pose.bones:
+        pose_bone.rotation_mode = "QUATERNION"
     return arm
 
 
-# --- Posing ------------------------------------------------------------------
-# Poses are written as absolute world-space deltas from rest, so no bone-roll or
-# local-axis guessing is needed. basis = M^-1 . (Dparent^-1 . Dbone) . M
 def qx(a):
     return Quaternion(X, a)
 
@@ -713,153 +711,265 @@ def qz(a):
 IDENT = Quaternion()
 
 
-def apply_pose(arm, D, hips_offset=Vector((0, 0, 0))):
+def apply_pose(arm, D, hips_offset):
     for name in PARENT:
-        pb = arm.pose.bones[name]
-        d = D.get(name, IDENT)
-        dp = D.get(PARENT[name], IDENT) if PARENT[name] else IDENT
-        M = pb.bone.matrix_local.to_3x3().to_quaternion()
-        pb.rotation_quaternion = M.inverted() @ (dp.inverted() @ d) @ M
-    hb = arm.pose.bones["Hips"]
-    hb.location = hb.bone.matrix_local.to_3x3().inverted() @ hips_offset
+        pose_bone = arm.pose.bones[name]
+        delta = D.get(name, IDENT)
+        parent_delta = D.get(PARENT[name], IDENT) if PARENT[name] else IDENT
+        rest = pose_bone.bone.matrix_local.to_3x3().to_quaternion()
+        pose_bone.rotation_quaternion = (
+            rest.inverted() @ (parent_delta.inverted() @ delta) @ rest
+        )
+    hips = arm.pose.bones["Hips"]
+    hips.location = hips.bone.matrix_local.to_3x3().inverted() @ hips_offset
 
 
 def key(arm, frame):
-    for pb in arm.pose.bones:
-        pb.keyframe_insert("rotation_quaternion", frame=frame)
+    for pose_bone in arm.pose.bones:
+        pose_bone.keyframe_insert("rotation_quaternion", frame=frame)
     arm.pose.bones["Hips"].keyframe_insert("location", frame=frame)
 
 
-def arm_pose(D, swing_l, swing_r, elbow_l, elbow_r):
-    D["UpperArm_L"] = qx(swing_l) @ qy(math.pi / 2)
-    D["UpperArm_R"] = qx(swing_r) @ qy(-math.pi / 2)
-    D["LowerArm_L"] = qx(swing_l + elbow_l) @ qy(math.pi / 2)
-    D["LowerArm_R"] = qx(swing_r + elbow_r) @ qy(-math.pi / 2)
-    D["Hand_L"] = D["LowerArm_L"]
-    D["Hand_R"] = D["LowerArm_R"]
+def pulse(p, centre, half):
+    d = (p - centre + 0.5) % 1.0 - 0.5
+    return math.cos(math.pi / 2.0 * d / half) ** 2 if abs(d) < half else 0.0
+
+
+def set_arm(D, tag, swing, elbow, out=0.22, inward=0.0):
+    side = 1.0 if tag == "L" else -1.0
+    hang = qy(side * (math.pi / 2.0 - out))
+    D["UpperArm_" + tag] = qx(swing) @ hang
+    D["LowerArm_" + tag] = qz(-side * inward) @ qx(swing + elbow) @ hang
+    D["Hand_" + tag] = D["LowerArm_" + tag]
+
+
+def set_leg(D, tag, thigh, flex, foot):
+    D["UpperLeg_" + tag] = qx(thigh)
+    D["LowerLeg_" + tag] = qx(thigh + flex)
+    D["Foot_" + tag] = qx(foot)
+
+
+def leg_chain(D, side, tag):
+    hip = HIP_PIVOT + D["Hips"] @ Vector((X_LEG * side, 0.0, 0.0))
+    knee = hip + D["UpperLeg_" + tag] @ Vector((0.0, 0.0, -THIGH_LENGTH))
+    ankle = knee + D["LowerLeg_" + tag] @ Vector((0.0, 0.0, -SHIN_LENGTH))
+    soles = [ankle + D["Foot_" + tag] @ point for point in SOLE_POINTS]
+    return hip, knee, ankle, soles
+
+
+def leg_samples(D):
+    legs, soles = {}, []
+    for side, tag in ((1.0, "L"), (-1.0, "R")):
+        hip, knee, ankle, leg_soles = leg_chain(D, side, tag)
+        soles += leg_soles
+        legs[tag] = [
+            (hip.lerp(knee, t), lerp(0.060, 0.050, t)) for t in (0.35, 0.6, 0.8, 1.0)
+        ] + [
+            (knee.lerp(ankle, t), lerp(0.050, 0.038, t))
+            for t in (0.2, 0.4, 0.6, 0.8, 1.0)
+        ]
+    return legs, soles
+
+
+def body_contacts(D):
+    spine = HIP_PIVOT + D["Hips"] @ Vector((0.0, 0.0, 0.90 - Z_HIP))
+    chest = spine + D["Spine"] @ Vector((0.0, 0.0, Z_CHEST - 0.90))
+    neck = chest + D["Chest"] @ Vector((0.0, 0.0, Z_NECK - Z_CHEST))
+    head = neck + D["Neck"] @ Vector((0.0, 0.0, 0.04))
+    return [
+        HIP_PIVOT + D["Hips"] @ SEAT_POINT,
+        chest + D["Chest"] @ BACK_POINT,
+        head + D["Head"] @ CAP_POINT,
+    ]
+
+
+def panel_needs(samples, to_hips):
+    front, back = -math.pi, -math.pi
+    for point, radius in samples:
+        local = to_hips @ (point - HIP_PIVOT)
+        depth = -local.z
+        if depth < 0.04:
+            continue
+        reach = radius + CLOTH_GAP
+        ahead = -(local.y - reach) - PANEL_HINGE_DEPTH
+        behind = (local.y + reach) - PANEL_HINGE_DEPTH
+        if math.hypot(ahead, depth) < PANEL_LENGTH + 0.04:
+            front = max(front, math.atan2(ahead, depth) - PANEL_FLARE)
+        if math.hypot(behind, depth) < PANEL_LENGTH + 0.04:
+            back = max(back, math.atan2(behind, depth) - PANEL_FLARE)
+    return front, back
+
+
+def drape(D, legs, hips_height):
+    hips = D["Hips"]
+    to_hips = hips.inverted()
+    down = hips @ Vector((0.0, 0.0, -1.0))
+    pitch = math.atan2(down.y, -down.z)
+    hinge = HIP_PIVOT + hips @ Vector((0.0, PANEL_HINGE_DEPTH, 0.0))
+    room = (hinge.z + hips_height - GROUND_GAP) / PANEL_LENGTH
+    peak_front, peak_back = 0.0, 0.0
+    for tag, samples in legs.items():
+        need_front, need_back = panel_needs(samples, to_hips)
+        front = max(need_front, min(0.0, -need_back))
+        back = max(need_back, min(0.0, -need_front))
+        if room < 1.0:
+            back = max(back, min(0.0, -math.acos(max(-1.0, room)) - pitch))
+        D["SarongFront_" + tag] = hips @ qx(-front)
+        D["SarongBack_" + tag] = hips @ qx(back)
+        peak_front, peak_back = max(peak_front, front), max(peak_back, back)
+    return peak_front, peak_back
+
+
+PANEL_PEAKS = {}
+
+
+def settle(D, clip, resting=False, airborne=False, lift=0.0):
+    legs, soles = leg_samples(D)
+    height = lift
+    if not airborne:
+        lows = [point.z for point in soles]
+        if resting:
+            lows += [point.z for point in body_contacts(D)]
+        height -= min(lows)
+    front, back = drape(D, legs, height)
+    peak = PANEL_PEAKS.setdefault(clip, [0.0, 0.0])
+    peak[0], peak[1] = max(peak[0], front), max(peak[1], back)
+    return D, Vector((0.0, 0.0, height))
+
+
+def run_leg(p):
+    fold = pulse(p, -0.05, 0.27)
+    thigh = RUN_THIGH_CENTRE - RUN_THIGH_SWING * math.sin(TAU * p)
+    flex = 0.20 + RUN_KNEE_FOLD * fold + 0.14 * pulse(p, 0.5, 0.2)
+    foot = 0.55 * pulse(p, 0.80, 0.16) + 0.45 * fold - 0.22 * pulse(p, 0.27, 0.10)
+    return thigh, flex, foot
 
 
 def pose_run(p):
-    """p in [0,1). +X rotation = backwards for a down-pointing bone, forwards for an
-    up-pointing one, so legs/arms use the opposite sign convention to the spine."""
-    s, c = math.sin(TAU * p), math.cos(TAU * p)
+    s = math.sin(TAU * p)
     D = {
-        "Hips": qz(0.10 * s) @ qx(0.03),
-        "Spine": qx(0.09),
-        "Chest": qx(0.05) @ qz(-0.07 * s),
-        "Neck": qx(-0.05),
-        "Head": qx(-0.09),
+        "Hips": qz(-0.12 * s) @ qx(0.10),
+        "Spine": qx(0.17),
+        "Chest": qz(0.20 * s) @ qx(0.22),
+        "Neck": qx(0.12),
+        "Head": qx(0.03),
     }
-    # Hip swing is deliberately short, which is also how people actually move
-    # in a sarung. The budget is tight: at 0.30 rad the knee front reaches
-    # y=0.169 and the cloth wall sits at 0.193 once its own sway is counted.
-    # The run reads off the knee flex and the arms instead, both of which are
-    # free of the cloth.
-    thigh_l, thigh_r = -0.30 * s, 0.30 * s
-    # Knee flex is what the cloth actually has to survive: the shin swings about
-    # a knee that is already inside the sarung, so a deep tuck drives it through
-    # the cloth from the inside. The lift reads from the foot instead.
-    flex_l = 0.20 + 0.62 * max(0.0, c)
-    flex_r = 0.20 + 0.62 * max(0.0, -c)
-    D["UpperLeg_L"], D["UpperLeg_R"] = qx(thigh_l), qx(thigh_r)
-    D["LowerLeg_L"], D["LowerLeg_R"] = qx(thigh_l + flex_l), qx(thigh_r + flex_r)
-    D["Foot_L"] = qx(0.45 * max(0.0, -s) - 0.18 * max(0.0, s))
-    D["Foot_R"] = qx(0.45 * max(0.0, s) - 0.18 * max(0.0, -s))
-    arm_pose(
-        D, 1.10 * s, -1.10 * s, -1.30 - 0.40 * max(0.0, -s), -1.30 - 0.40 * max(0.0, s)
-    )
-    bob = Vector((0, 0, abs(s) * 0.055 - 0.025))
-    return D, bob
+    set_leg(D, "L", *run_leg(p))
+    set_leg(D, "R", *run_leg(p + 0.5))
+    set_arm(D, "L", 0.10 + 0.75 * s, -1.40 + 0.30 * s, inward=0.25)
+    set_arm(D, "R", 0.10 - 0.75 * s, -1.40 - 0.30 * s, inward=0.25)
+    lift = RUN_FLIGHT_LIFT * smoothstep(0.55, 1.0, abs(s))
+    return settle(D, "Run", lift=lift)
 
 
 def pose_idle(p):
-    b = math.sin(TAU * p)
+    breath = math.sin(TAU * p)
     D = {
         "Hips": qx(0.02),
-        "Spine": qx(0.04 + 0.015 * b),
-        "Chest": qx(0.03),
-        "Neck": qx(-0.03),
-        "Head": qx(-0.05 + 0.02 * b),
-        "UpperLeg_L": qx(-0.04),
-        "UpperLeg_R": qx(0.04),
-        "LowerLeg_L": qx(0.10),
-        "LowerLeg_R": qx(0.10),
-        "Foot_L": qx(0.0),
-        "Foot_R": qx(0.0),
+        "Spine": qx(0.04 + 0.015 * breath),
+        "Chest": qx(0.05 + 0.02 * breath),
+        "Neck": qx(0.0),
+        "Head": qx(-0.02 + 0.02 * breath),
     }
-    arm_pose(D, 0.0, 0.0, -0.22, -0.22)
-    D["UpperArm_L"] = qx(0.03 * b) @ qz(-0.10) @ qy(math.pi / 2)
-    D["UpperArm_R"] = qx(0.03 * b) @ qz(0.10) @ qy(-math.pi / 2)
-    D["LowerArm_L"] = qx(0.03 * b - 0.25) @ qz(-0.10) @ qy(math.pi / 2)
-    D["LowerArm_R"] = qx(0.03 * b - 0.25) @ qz(0.10) @ qy(-math.pi / 2)
-    D["Hand_L"], D["Hand_R"] = D["LowerArm_L"], D["LowerArm_R"]
-    return D, Vector((0, 0, 0.012 * b))
+    set_leg(D, "L", -0.03, 0.08, 0.0)
+    set_leg(D, "R", 0.03, 0.08, 0.0)
+    set_arm(D, "L", 0.05 + 0.03 * breath, -0.25, out=0.20)
+    set_arm(D, "R", 0.05 + 0.03 * breath, -0.25, out=0.20)
+    return settle(D, "Idle")
 
 
 def pose_jump(t):
-    """t: 0 = crouch launch, 0.5 = apex tuck, 1 = reach for landing."""
-    tuck = math.sin(math.pi * min(1.0, t * 1.15))
+    launch = 1.0 - smoothstep(0.0, 0.25, t)
+    reach = smoothstep(0.62, 0.95, t)
+    tuck = smoothstep(0.05, 0.40, t) * (1.0 - reach)
     D = {
-        "Hips": qx(0.10 * tuck),
-        "Spine": qx(0.22 - 0.10 * t),
-        "Chest": qx(0.10),
-        "Neck": qx(-0.12),
-        "Head": qx(-0.22),
+        "Hips": qx(0.10 + 0.10 * tuck),
+        "Spine": qx(0.16 + 0.10 * tuck),
+        "Chest": qx(0.18 + 0.12 * tuck),
+        "Neck": qx(0.08),
+        "Head": qx(0.0),
     }
-    # Shallow tuck: the sarung is a closed tube, so a deep knees-to-chest pose
-    # drives the thighs straight out through the front of the cloth.
-    thigh = -0.30 - 0.34 * tuck
-    knee = 0.45 + 0.85 * tuck
-    D["UpperLeg_L"] = qx(thigh - 0.08)
-    D["UpperLeg_R"] = qx(thigh + 0.08)
-    D["LowerLeg_L"] = qx(thigh - 0.08 + knee)
-    D["LowerLeg_R"] = qx(thigh + 0.08 + knee + 0.20)
-    D["Foot_L"] = qx(0.45 * tuck)
-    D["Foot_R"] = qx(0.45 * tuck)
-    arm_pose(D, -1.55 - 0.55 * tuck, -1.55 - 0.55 * tuck, -0.55, -0.55)
-    return D, Vector((0, 0, -0.04 * tuck))
+    set_leg(
+        D,
+        "L",
+        0.20 * launch - 0.60 * tuck - 0.25 * reach,
+        0.15 + 1.15 * tuck + 0.25 * reach,
+        0.50 * launch + 0.30 * tuck,
+    )
+    set_leg(
+        D,
+        "R",
+        0.35 * launch - 0.30 * tuck - 0.12 * reach,
+        0.20 + 1.10 * tuck + 0.20 * reach,
+        0.60 * launch + 0.30 * tuck,
+    )
+    for tag in ("L", "R"):
+        set_arm(
+            D,
+            tag,
+            -0.40 - 2.00 * tuck,
+            -0.90 + 0.55 * tuck,
+            out=0.30 + 0.55 * tuck,
+        )
+    return settle(D, "Jump", airborne=True)
 
 
 def pose_slide(t):
-    """t: 0 = still upright, 1 = fully tucked under the obstacle."""
-    k = min(1.0, t)
+    k = smoothstep(0.0, 1.0, t)
     D = {
-        "Hips": qx(-0.22 * k),
-        "Spine": qx(0.58 * k),
-        "Chest": qx(0.26 * k),
-        "Neck": qx(-0.36 * k),
-        "Head": qx(-0.46 * k),
+        "Hips": qx(-0.75 * k),
+        "Spine": qx(-0.72 * k),
+        "Chest": qx(-0.58 * k),
+        "Neck": qx(-0.28 * k),
+        "Head": qx(-0.05 * k),
     }
-    D["UpperLeg_L"] = qx(-1.05 * k)
-    D["UpperLeg_R"] = qx(-0.28 * k)
-    D["LowerLeg_L"] = qx(-1.05 * k + 0.18 * k)
-    D["LowerLeg_R"] = qx(-0.28 * k + 1.70 * k)
-    D["Foot_L"] = qx(-0.35 * k)
-    D["Foot_R"] = qx(0.55 * k)
-    arm_pose(D, 0.95 * k, 0.95 * k, -0.45 * k, -0.45 * k)
-    return D, Vector((0, 0, -0.46 * k))
+    set_leg(D, "L", -1.47 * k, 0.08 * k, -1.00 * k)
+    set_leg(D, "R", -2.00 * k, 1.50 * k, -0.20 * k)
+    set_arm(D, "L", 1.15 * k, -0.15 * k, out=0.22 + 0.18 * k)
+    set_arm(D, "R", -0.35 * k, -0.25 - 0.95 * k, out=0.22 + 0.25 * k)
+    return settle(D, "Slide", resting=True)
+
+
+def pose_hit(t):
+    recoil = math.sin(math.pi * clamp01(t / 0.3))
+    fall = smoothstep(0.12, 0.70, t)
+    D = {
+        "Hips": qx(-0.25 * recoil - 1.50 * fall),
+        "Spine": qx(-0.40 * recoil - 1.52 * fall),
+        "Chest": qx(-0.50 * recoil - 1.50 * fall),
+        "Neck": qx(-0.45 * recoil - 1.45 * fall),
+        "Head": qx(-0.50 * recoil - 1.38 * fall),
+    }
+    set_leg(D, "L", -1.90 * fall, 0.90 * fall, -0.30 * fall)
+    set_leg(D, "R", -1.55 * fall, 0.10 * fall, -1.20 * fall)
+    for side, tag in ((1.0, "L"), (-1.0, "R")):
+        set_arm(
+            D, tag, -1.60 * recoil, -0.20 - 0.50 * recoil, out=0.22 + 0.90 * recoil
+        )
+        sprawl = D["Chest"] @ qz(side * 0.22) @ qy(side * 0.45)
+        fold = D["Chest"] @ qz(side * 0.22) @ qy(side * 0.95)
+        D["UpperArm_" + tag] = D["UpperArm_" + tag].slerp(sprawl, fall)
+        D["LowerArm_" + tag] = D["LowerArm_" + tag].slerp(fold, fall)
+        D["Hand_" + tag] = D["LowerArm_" + tag]
+    return settle(D, "Hit", resting=True)
 
 
 def action_fcurves(action):
-    """Blender 4.4+ moved fcurves under layers/strips/channelbags; 4.3 and older
-    keep them flat on the action."""
     if hasattr(action, "fcurves"):
         return list(action.fcurves)
-    out = []
+    curves = []
     for layer in action.layers:
         for strip in layer.strips:
             for bag in strip.channelbags:
-                out.extend(bag.fcurves)
-    return out
+                curves.extend(bag.fcurves)
+    return curves
 
 
-def bake(arm, name, sampler, frames, step=2):
+def bake(arm, name, pose, frames, loops=False):
     arm.animation_data_create()
     action = bpy.data.actions.new(name)
     action.use_fake_user = True
     arm.animation_data.action = action
-    # Blender 4.4+ slotted actions: assigning an action normally auto-picks a slot,
-    # but a freshly created empty action has none to pick.
     if (
         hasattr(arm.animation_data, "action_slot")
         and arm.animation_data.action_slot is None
@@ -869,127 +979,45 @@ def bake(arm, name, sampler, frames, step=2):
             if len(action.slots)
             else action.slots.new(id_type="OBJECT", name=name)
         )
-    for f in range(1, frames + 1, step):
-        D, off = sampler((f - 1) / float(frames - 1))
-        apply_pose(arm, D, off)
-        key(arm, f)
-    if (frames - 1) % step:
-        D, off = sampler(1.0)
-        apply_pose(arm, D, off)
-        key(arm, frames)
-    for fc in action_fcurves(action):
-        for kp in fc.keyframe_points:
-            kp.interpolation = "BEZIER"
+    span = float(frames) if loops else float(frames - 1)
+    for frame in range(1, frames + 1):
+        D, offset = pose((frame - 1) / span)
+        apply_pose(arm, D, offset)
+        key(arm, frame)
+    for curve in action_fcurves(action):
+        for point in curve.keyframe_points:
+            point.interpolation = "LINEAR"
     arm.animation_data.action = None
     return action
 
 
-def loop_sampler(fn, frames):
-    """Phase 0..1 exclusive of the endpoint so the cycle closes seamlessly."""
-    return lambda t: fn(t * (frames - 1) / float(frames))
-
-
-# --- Preview render ----------------------------------------------------------
-# Contact sheet of rest + one frame per clip, so a bad bind or a broken pose is
-# visible without opening Blender.
-# Action poses are judged from the side; a front view foreshortens every
-# forward-swinging limb into a blob and tells you nothing about the cycle.
-SHOTS = [
-    ("rest", None, 0.0, "front"),
-    ("rest_side", None, 0.0, "side"),
-    ("run", pose_run, 0.12, "side"),
-    ("run_b", pose_run, 0.38, "side"),
-    ("jump", pose_jump, 0.5, "side"),
-    ("slide", pose_slide, 1.0, "side"),
-]
-
-
-def render_preview(arm):
-    scene = bpy.context.scene
-    for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
-        try:
-            scene.render.engine = engine
-            break
-        except TypeError:
-            continue
-    # The NLA tracks that carry the clips would otherwise evaluate over any pose
-    # set here and render whatever the last strip happens to hold.
-    for tr in arm.animation_data.nla_tracks:
-        tr.mute = True
-    bpy.ops.object.camera_add(location=(0, -4.2, 0.78), rotation=(math.pi / 2, 0, 0))
-    cam = bpy.context.object
-    cam.data.type = "ORTHO"
-    cam.data.ortho_scale = 1.85
-    scene.camera = cam
-    bpy.ops.object.light_add(type="SUN", location=(2, -3, 4))
-    bpy.context.object.data.energy = 4.0
-    bpy.context.object.rotation_euler = (math.radians(50), 0, math.radians(35))
-    bpy.ops.object.light_add(type="SUN", location=(-3, -2, 2))
-    bpy.context.object.data.energy = 1.5
-    bpy.context.object.rotation_euler = (math.radians(70), 0, math.radians(-120))
-    scene.render.resolution_x, scene.render.resolution_y = 460, 620
-    scene.render.film_transparent = False
-    scene.world = bpy.data.worlds.new("W")
-    scene.world.use_nodes = True
-    scene.world.node_tree.nodes["Background"].inputs[0].default_value = (
-        0.82,
-        0.84,
-        0.86,
-        1,
-    )
-    for tag, fn, t, view in SHOTS:
-        if fn is None:
-            apply_pose(arm, {})
-        else:
-            D, off = fn(t)
-            apply_pose(arm, D, off)
-        if view == "side":
-            # Wider and lower than the front shot: the slide pose drops the hips
-            # and throws a leg well outside the standing silhouette.
-            cam.location = (4.2, 0, 0.72)
-            cam.rotation_euler = (math.pi / 2, 0, math.pi / 2)
-            cam.data.ortho_scale = 2.4
-        else:
-            cam.location = (0, -4.2, 0.78)
-            cam.rotation_euler = (math.pi / 2, 0, 0)
-            cam.data.ortho_scale = 1.85
-        scene.render.filepath = OUT_PREVIEW.replace(".png", f"_{tag}.png")
-        bpy.ops.render.render(write_still=True)
-    for tr in arm.animation_data.nla_tracks:
-        tr.mute = False
-
-
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.render.fps = FRAME_RATE
     body = build_mesh()
     arm = build_armature()
 
     body.parent = arm
-    m = body.modifiers.new("Armature", "ARMATURE")
-    m.object = arm
-
-    # The body is modelled facing -Y, which glTF's Y-up conversion turns into
-    # +Z; Godot's forward is -Z, so without this the character runs backwards,
-    # facing the chase camera. Rotating the rig object (not the bones) keeps
-    # every baked pose delta valid.
+    modifier = body.modifiers.new("Armature", "ARMATURE")
+    modifier.object = arm
     arm.rotation_euler = (0.0, 0.0, math.pi)
 
     bpy.context.view_layer.objects.active = arm
     actions = [
-        bake(arm, "Idle", loop_sampler(pose_idle, 48), 48, step=4),
-        bake(arm, "Run", loop_sampler(pose_run, 24), 24, step=2),
-        bake(arm, "Jump", pose_jump, 16, step=2),
-        bake(arm, "Slide", pose_slide, 10, step=2),
+        bake(arm, "Idle", pose_idle, 60, loops=True),
+        bake(arm, "Run", pose_run, 16, loops=True),
+        bake(arm, "Jump", pose_jump, 24),
+        bake(arm, "Slide", pose_slide, 8),
+        bake(arm, "Hit", pose_hit, 24),
     ]
-    # One NLA track per action: the only arrangement every recent glTF exporter
-    # agrees on for emitting separately-named animation clips.
-    for a in actions:
+    for action in actions:
         track = arm.animation_data.nla_tracks.new()
-        track.name = a.name
-        strip = track.strips.new(a.name, 1, a)
-        strip.name = a.name
+        track.name = action.name
+        strip = track.strips.new(action.name, 1, action)
+        strip.name = action.name
 
     os.makedirs(os.path.dirname(OUT_GLB), exist_ok=True)
+    os.makedirs(os.path.dirname(OUT_BLEND), exist_ok=True)
     bpy.ops.export_scene.gltf(
         filepath=OUT_GLB,
         export_format="GLB",
@@ -1000,13 +1028,12 @@ def main():
         export_optimize_animation_size=False,
         export_yup=True,
     )
-    render_preview(arm)
     bpy.ops.wm.save_as_mainfile(filepath=OUT_BLEND)
-    names = [a.name for a in actions]
+    for clip, (front, back) in PANEL_PEAKS.items():
+        print(f"sarong {clip:6s} front {front:.2f} rad  back {back:.2f} rad")
+    names = [action.name for action in actions]
     print(f"OK verts={len(body.data.vertices)} actions={names} -> {OUT_GLB}")
 
 
-# Guarded so the diagnostics under blender/.out/ can import the builders
-# without triggering a full export.
 if __name__ == "__main__":
     main()

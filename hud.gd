@@ -1,14 +1,32 @@
 extends CanvasLayer
 
+const TOUCH_HINT: String = "Swipe ← → lane     ↑ jump     ↓ slide"
+const KEYBOARD_HINT: String = "← → lane     SPACE jump     ↓ slide\nor drag the mouse like a swipe"
+
 @onready var score_label: Label = $ScoreLabel
 @onready var game_over_panel: Panel = $GameOverPanel
 @onready var final_score_label: Label = $GameOverPanel/VBoxContainer/FinalScoreLabel
 @onready var restart_button: Button = $GameOverPanel/VBoxContainer/RestartButton
+@onready var hint_label: Label = $HintLabel
 
 
 func _ready() -> void:
 	game_over_panel.hide()
 	restart_button.pressed.connect(_on_restart_pressed)
+	hint_label.text = TOUCH_HINT if OS.has_feature("mobile") else KEYBOARD_HINT
+	get_window().size_changed.connect(_fit_scale_to_window)
+	_fit_scale_to_window()
+
+
+func _fit_scale_to_window() -> void:
+	var window := get_window()
+	var pixels: Vector2 = window.size
+	var base: Vector2 = window.content_scale_size
+	if pixels.x <= 0.0 or pixels.y <= 0.0:
+		return
+	var stretch: float = minf(pixels.x / base.x, pixels.y / base.y)
+	var short_side_scale: float = minf(pixels.x, pixels.y) / minf(base.x, base.y)
+	window.content_scale_factor = short_side_scale / stretch
 
 
 func update_score(value: int) -> void:

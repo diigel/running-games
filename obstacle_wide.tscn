@@ -7,12 +7,12 @@
 [ext_resource type="Script" uid="uid://r0eo47im40ms" path="res://obstacle.gd" id="1_obs"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_wide"]
-size = Vector3(6.5, 1.2, 1.0)
+size = Vector3(3.7, 1.2, 1.0)
 
 [sub_resource type="CylinderMesh" id="Cyl_rail"]
 top_radius = 0.09
 bottom_radius = 0.09
-height = 6.5
+height = 3.7
 radial_segments = 6
 
 [sub_resource type="CylinderMesh" id="Cyl_slat"]
@@ -22,7 +22,7 @@ height = 1.15
 radial_segments = 5
 
 [sub_resource type="BoxMesh" id="BoxMesh_gedek"]
-size = Vector3(6.4, 1.0, 0.08)
+size = Vector3(3.6, 1.0, 0.08)
 
 [sub_resource type="StandardMaterial3D" id="Mat_bamboo"]
 albedo_color = Color(0.62, 0.55, 0.3, 1)
@@ -56,21 +56,21 @@ mesh = SubResource("Cyl_rail")
 material_override = SubResource("Mat_bamboo")
 
 [node name="SlatA" type="MeshInstance3D" parent="."]
-position = Vector3(-2.3, 0.62, 0.07)
+position = Vector3(-1.35, 0.62, 0.07)
 mesh = SubResource("Cyl_slat")
 material_override = SubResource("Mat_bamboo")
 
 [node name="SlatB" type="MeshInstance3D" parent="."]
-position = Vector3(-0.78, 0.62, 0.07)
+position = Vector3(-0.45, 0.62, 0.07)
 mesh = SubResource("Cyl_slat")
 material_override = SubResource("Mat_bamboo")
 
 [node name="SlatC" type="MeshInstance3D" parent="."]
-position = Vector3(0.78, 0.62, 0.07)
+position = Vector3(0.45, 0.62, 0.07)
 mesh = SubResource("Cyl_slat")
 material_override = SubResource("Mat_bamboo")
 
 [node name="SlatD" type="MeshInstance3D" parent="."]
-position = Vector3(2.3, 0.62, 0.07)
+position = Vector3(1.35, 0.62, 0.07)
 mesh = SubResource("Cyl_slat")
 material_override = SubResource("Mat_bamboo")

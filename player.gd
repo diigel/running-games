@@ -2,7 +2,8 @@ extends CharacterBody3D
 
 enum State { RUNNING, SLIDING, JUMPING }
 
-const LANE_POSITIONS: Array[float] = [-3.0, 0.0, 3.0]
+const LANE_POSITIONS: Array[float] = [-2.0, 0.0, 2.0]
+const SWIPE_MIN_DISTANCE: float = 48.0
 const LANE_SWITCH_SPEED: float = 12.0
 const JUMP_FORCE: float = 8.0
 const GRAVITY: float = 20.0
@@ -21,6 +22,9 @@ var z_speed: float = -10.0      # set by GameManager every frame
 var current_lane: int = 1
 var state: State = State.RUNNING
 var slide_timer: float = 0.0
+var swipe_start: Vector2 = Vector2.ZERO
+var is_swipe_armed: bool = false
+var pending_swipe: Vector2 = Vector2.ZERO
 
 @onready var col_shape: CollisionShape3D = $CollisionShape3D
 @onready var model: Node3D = $Model
@@ -45,15 +49,48 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 
 func _handle_input() -> void:
-	if Input.is_action_just_pressed("ui_left") and current_lane > 0:
-		current_lane -= 1
-	if Input.is_action_just_pressed("ui_right") and current_lane < 2:
-		current_lane += 1
-	if Input.is_action_just_pressed("ui_accept") and state == State.RUNNING and is_on_floor():
-		velocity.y = JUMP_FORCE
-		state = State.JUMPING
-		_play("Jump")
-	if Input.is_action_just_pressed("ui_down") and state == State.RUNNING:
+	if Input.is_action_just_pressed("ui_left"):
+		_change_lane(-1)
+	if Input.is_action_just_pressed("ui_right"):
+		_change_lane(1)
+	if Input.is_action_just_pressed("ui_accept"):
+		_jump()
+	if Input.is_action_just_pressed("ui_down"):
+		_slide()
+	if pending_swipe != Vector2.ZERO:
+		_apply_swipe(pending_swipe)
+		pending_swipe = Vector2.ZERO
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		is_swipe_armed = event.pressed
+		swipe_start = event.position
+	elif event is InputEventScreenDrag and is_swipe_armed:
+		var travel: Vector2 = event.position - swipe_start
+		if travel.length() >= SWIPE_MIN_DISTANCE:
+			is_swipe_armed = false
+			pending_swipe = travel
+
+func _apply_swipe(travel: Vector2) -> void:
+	if absf(travel.x) > absf(travel.y):
+		_change_lane(1 if travel.x > 0.0 else -1)
+	elif travel.y < 0.0:
+		_jump()
+	else:
+		_slide()
+
+func _change_lane(direction: int) -> void:
+	current_lane = clampi(current_lane + direction, 0, LANE_POSITIONS.size() - 1)
+
+func _jump() -> void:
+	if state != State.RUNNING or not is_on_floor():
+		return
+	velocity.y = JUMP_FORCE
+	state = State.JUMPING
+	_play("Jump")
+
+func _slide() -> void:
+	if state == State.RUNNING:
 		_start_slide()
 
 func _apply_gravity(delta: float) -> void:

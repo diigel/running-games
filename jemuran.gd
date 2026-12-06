@@ -10,7 +10,7 @@ extends "res://obstacle.gd"
 
 const ROPE_Y: float = 2.1        # the washing line; garments hang down from here
 const HEM_FLOOR: float = 1.15    # collider bottom is 1.10 — never hang below this
-const SLOT_X: Array[float] = [-0.82, 0.0, 0.84]
+const SLOT_X: Array[float] = [-0.56, 0.0, 0.56]
 
 func _ready() -> void:
 	super()
@@ -36,19 +36,19 @@ func _garment(color: Color, is_pants: bool) -> Node3D:
 
 	if is_pants:
 		var waist: float = 0.3
-		root.add_child(_cloth(Vector3(0.62, waist, 0.05), mat, ROPE_Y - waist * 0.5))
+		root.add_child(_cloth(Vector3(0.42, waist, 0.05), mat, ROPE_Y - waist * 0.5))
 		var leg: float = _hang_length(waist, randf_range(0.45, 0.66))
 		for sx in [-1.0, 1.0]:
-			var leg_node := _cloth(Vector3(0.26, leg, 0.05), mat, ROPE_Y - waist - leg * 0.5)
-			leg_node.position.x = sx * 0.17
+			var leg_node := _cloth(Vector3(0.18, leg, 0.05), mat, ROPE_Y - waist - leg * 0.5)
+			leg_node.position.x = sx * 0.12
 			root.add_child(leg_node)
 	else:
 		var body: float = _hang_length(0.0, randf_range(0.62, 0.9))
-		root.add_child(_cloth(Vector3(randf_range(0.58, 0.78), body, 0.05), mat, ROPE_Y - body * 0.5))
+		root.add_child(_cloth(Vector3(randf_range(0.36, 0.46), body, 0.05), mat, ROPE_Y - body * 0.5))
 		var sleeve: float = body * 0.45
 		for sx in [-1.0, 1.0]:
-			var arm := _cloth(Vector3(0.22, sleeve, 0.05), mat, ROPE_Y - 0.1 - sleeve * 0.5)
-			arm.position.x = sx * randf_range(0.34, 0.42)
+			var arm := _cloth(Vector3(0.14, sleeve, 0.05), mat, ROPE_Y - 0.1 - sleeve * 0.5)
+			arm.position.x = sx * randf_range(0.22, 0.26)
 			arm.rotation.z = sx * randf_range(0.15, 0.5)
 			root.add_child(arm)
 	return root

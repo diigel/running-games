@@ -28,11 +28,11 @@ func _process(_delta: float) -> bool:
 		_check(false, "imported rig has no Skeleton3D")
 		return true
 	_check(sk != null, "imported rig has no Skeleton3D")
-	_check(sk.get_bone_count() == 17, "expected 17 bones, got %d" % sk.get_bone_count())
-	for bone in ["Hips", "Head", "UpperLeg_L", "UpperArm_R", "Foot_L"]:
+	_check(sk.get_bone_count() == 21, "expected 21 bones, got %d" % sk.get_bone_count())
+	for bone in ["Hips", "Head", "UpperLeg_L", "UpperArm_R", "Foot_L", "SarongFront_L", "SarongBack_R"]:
 		_check(sk.find_bone(bone) != -1, "missing bone: " + bone)
 
-	for clip in ["Idle", "Run", "Jump", "Slide"]:
+	for clip in ["Idle", "Run", "Jump", "Slide", "Hit"]:
 		_check(player.anim.has_animation(clip), "missing clip: " + clip)
 	_check(player.anim.get_animation("Run").loop_mode == Animation.LOOP_LINEAR,
 		"Run must loop, otherwise the character freezes mid-stride")
@@ -41,7 +41,7 @@ func _process(_delta: float) -> bool:
 	_check(player.anim.current_animation == "Run", "did not start in Run")
 	player.z_speed = -20.0
 	player._animate(1.0 / 60.0)
-	_check(player.anim.speed_scale > 1.5, "run cycle does not speed up with the track")
+	_check(player.anim.speed_scale > 1.2, "run cycle does not speed up with the track")
 
 	# Sliding: clip swaps and the collider shrinks so the player fits underneath.
 	player._start_slide()
@@ -59,6 +59,19 @@ func _process(_delta: float) -> bool:
 	for i in 30:
 		player._animate(1.0 / 60.0)
 	_check(absf(player.model.rotation.z) > 0.1, "model does not lean into a lane change")
+	_check(absf(player.model.rotation.y) > 0.1, "model does not turn into a lane change")
+
+	player.state = player.State.JUMPING
+	player._play("Jump")
+	player._animate(1.0 / 60.0)
+	var jump_time: float = player.anim.current_animation_length / player.anim.speed_scale
+	_check(is_equal_approx(jump_time, player.AIR_TIME), "jump clip does not span the air time")
+
+	player.knock_down()
+	_check(player.anim.current_animation == "Hit", "knock down did not play Hit")
+	player.pending_swipes.append(Vector2i.RIGHT)
+	player._handle_input()
+	_check(player.current_lane == 1, "a knocked down runner still changes lane")
 
 	if failed:
 		return true

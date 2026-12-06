@@ -111,4 +111,5 @@ func on_obstacle_hit() -> void:
 	is_playing = false
 	player.z_speed = 0.0
 	player.velocity = Vector3.ZERO
+	player.knock_down()
 	hud.show_game_over(int(score))

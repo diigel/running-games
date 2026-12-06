@@ -21,3 +21,4 @@ blender/preview_*.png
 .shots/
 blender/*.blend1
 blender/preview_*.png.import
+__pycache__/
